@@ -736,6 +736,115 @@ describe('AirflowEffect — ribbon streamlines', () => {
     }
   });
 
+  it('6c. haloViewScale keeps side/top views and thins the fog along the flow axis', async () => {
+    // Seen from behind or in front, every vertex of a ribbon lands on the
+    // same pixels (not just the 7 lanes), so the additive stack is far deeper.
+    const { haloViewScale } = await import('../effects.js');
+    expect(haloViewScale(0)).toBe(1);
+    expect(haloViewScale(0.5)).toBe(1);
+    expect(haloViewScale(1)).toBeLessThanOrEqual(0.3);
+    expect(haloViewScale(1)).toBeGreaterThan(0.1);      // fog stays visible
+    expect(haloViewScale(-1)).toBe(haloViewScale(1));   // front = rear
+    let prev = 1;
+    for (let a = 0; a <= 1.0001; a += 0.05) {
+      const v = haloViewScale(a);
+      expect(v).toBeLessThanOrEqual(prev + 1e-12);
+      prev = v;
+    }
+  });
+
+  it('6d. a camera looking along the flow gets thinner halos than a side camera', async () => {
+    const { AirflowEffect, haloViewScale } = await import('../effects.js');
+    const airflow = new AirflowEffect(makeScene());
+    airflow.setVisible(true);
+    airflow.setSpeed(350);
+    airflow.update(0.016, 0);
+    const R = airflow._ribbonLines.find(r => r.haloMat);
+    const side = [R.haloMat.opacity, R.outerHaloMat.opacity];
+    airflow.setViewAlignment(1);            // chase camera, straight behind
+    airflow.update(0.016, 0.016);
+    expect(R.haloMat.opacity).toBeCloseTo(side[0] * haloViewScale(1), 9);
+    expect(R.outerHaloMat.opacity).toBeCloseTo(side[1] * haloViewScale(1), 9);
+    expect(R.haloMat.opacity).toBeLessThanOrEqual(0.09 + 1e-9);
+  });
+
+  it('6e. wake particles use the soft puff sprite (no hard white squares)', async () => {
+    const { AirflowEffect } = await import('../effects.js');
+    const airflow = new AirflowEffect(makeScene());
+    const haloMap = airflow._ribbonLines.find(r => r.haloMat).haloMat.map;
+    expect(airflow._wakeMat.map).toBeDefined();
+    expect(airflow._wakeMat.map).toBe(haloMap);
+  });
+
+  it('6f. haloViewScale stays inside [0.25, 1] for any input', async () => {
+    const { haloViewScale } = await import('../effects.js');
+    for (const a of [-5, -1, -0.75, 0, 0.25, 0.75, 1, 1.0000001, 5]) {
+      expect(haloViewScale(a)).toBeGreaterThanOrEqual(0.25 - 1e-12);
+      expect(haloViewScale(a)).toBeLessThanOrEqual(1);
+    }
+    expect(haloViewScale(5)).toBeCloseTo(0.25, 12);
+    expect(haloViewScale(0.75)).toBeCloseTo(0.625, 12);   // smoothstep midpoint
+  });
+
+  it('6g. view alignment changes halo opacity only — not line, size or underfloor glow', async () => {
+    const { AirflowEffect } = await import('../effects.js');
+    const snap = align => {
+      const airflow = new AirflowEffect(makeScene());
+      airflow.setVisible(true);
+      airflow.setSpeed(350);
+      if (align !== undefined) airflow.setViewAlignment(align);
+      airflow.update(0.016, 0);
+      const R = airflow._ribbonLines.find(r => r.haloMat);
+      const U = airflow._ribbonLines.find(r => r.glowMat);
+      return {
+        halo: R.haloMat.opacity, outer: R.outerHaloMat.opacity,
+        line: R.lineMat.opacity, size: R.haloMat.size, outerSize: R.outerHaloMat.size,
+        glow: U.glowMat.opacity, glowSize: U.glowMat.size, ufLine: U.lineMat.opacity,
+        wake: airflow._wakeMat.opacity,
+      };
+    };
+    const side = snap(), rear = snap(1), front = snap(-1);
+    expect(rear.halo).toBeLessThan(side.halo);
+    expect(rear.outer).toBeLessThan(side.outer);
+    for (const k of ['line', 'size', 'outerSize', 'glow', 'glowSize', 'ufLine', 'wake']) {
+      expect(rear[k]).toBe(side[k]);
+    }
+    expect(front).toEqual(rear);                      // sign of the view axis is irrelevant
+    expect(snap(0.5)).toEqual(side);                  // 60° off the axis: untouched
+    expect(snap(NaN)).toEqual(side);                  // bad input falls back to side view
+  });
+
+  it('6h. the fog returns when the camera leaves the flow axis', async () => {
+    const { AirflowEffect } = await import('../effects.js');
+    const airflow = new AirflowEffect(makeScene());
+    airflow.setVisible(true);
+    airflow.setSpeed(350);
+    airflow.update(0.016, 0);
+    const R = airflow._ribbonLines.find(r => r.haloMat);
+    const side = R.haloMat.opacity;
+    airflow.setViewAlignment(1);  airflow.update(0.016, 0.016);
+    airflow.setViewAlignment(0);  airflow.update(0.016, 0.032);
+    expect(R.haloMat.opacity).toBe(side);
+  });
+
+  it('6i. wake particles stay additive, depth-free and size-attenuated', async () => {
+    const { AirflowEffect } = await import('../effects.js');
+    const m = new AirflowEffect(makeScene())._wakeMat;
+    expect(m.blending).toBe(2);
+    expect(m.depthWrite).toBe(false);
+    expect(m.transparent).toBe(true);
+    expect(m.sizeAttenuation).not.toBe(false);
+  });
+
+  it('6j. main.js feeds the camera view direction to the airflow every frame', async () => {
+    const { readFileSync } = await import('fs');
+    const { fileURLToPath } = await import('url');
+    const src = readFileSync(fileURLToPath(new URL('../main.js', import.meta.url)), 'utf8');
+    expect(src).toMatch(/airflow\.setViewAlignment\?\.\(camera\.getWorldDirection\(\w+\)\.z\)/);
+    // Must be set before the update that reads it.
+    expect(src.indexOf('airflow.setViewAlignment')).toBeLessThan(src.indexOf('airflow.update(dt'));
+  });
+
   it('7. puff phase advances with dt (flow animation is live)', async () => {
     const { AirflowEffect } = await import('../effects.js');
     const airflow = new AirflowEffect(makeScene());

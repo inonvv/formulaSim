@@ -31,6 +31,7 @@ export class EffectStub {
   setTurnState() {}
   setPathBend() {}
   setCrosswind() {}
+  setViewAlignment() {}
   setSideslip() {}
   setAeroSetup() {}
   setIntensity() {}

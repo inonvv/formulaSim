@@ -52,13 +52,19 @@ import {
   SUN_COLOR, SUN_INTENSITY, FILL_COLOR, FILL_INTENSITY,
   RIM_COLOR, RIM_INTENSITY, EXPOSURE, SKY, BLOOM, WEATHER, ARCADE_FOG,
 } from './scene-config.js';
+import { MSAA_SAMPLES, createAdaptiveDpr } from './render-quality.js';
 
 /* ══════════════════════════════════════════════════════════════════
    SCENE SETUP
 ══════════════════════════════════════════════════════════════════ */
 const canvas   = document.getElementById('canvas');
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+// antialias stays off here: every frame draws through the EffectComposer,
+// whose targets carry the MSAA (MSAA_SAMPLES) — the default framebuffer only
+// ever receives the final fullscreen quad.
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false });
+// Resolution and MSAA adapt to measured frame time (see animate()); start at the best.
+const adaptiveDpr = createAdaptiveDpr(Math.min(window.devicePixelRatio, 2));
+renderer.setPixelRatio(adaptiveDpr.ratio);
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type    = THREE.PCFSoftShadowMap;
@@ -154,6 +160,11 @@ buildSky();
 // (brake discs, headlights, cockpit glow) bloom — the sky (~0.53 luminance)
 // stays crisp and does NOT spread into a haze.
 const composer = new EffectComposer(renderer);
+// MSAA on both ping-pong targets (the rain-lens pass swaps them).
+composer.renderTarget1.samples = MSAA_SAMPLES;
+composer.renderTarget2.samples = MSAA_SAMPLES;
+window.__fsim.composer = composer;   // scripts/verify-render-quality.mjs
+window.__fsim.adaptiveDpr = adaptiveDpr;
 composer.addPass(new RenderPass(scene, camera));
 const bloomPass = new UnrealBloomPass(
   new THREE.Vector2(window.innerWidth, window.innerHeight),
@@ -1171,6 +1182,7 @@ function updateTrack(dt) {
    RENDER LOOP
 ══════════════════════════════════════════════════════════════════ */
 const clock = new THREE.Clock();
+const _viewDir = new THREE.Vector3();   // scratch for airflow.setViewAlignment
 const _shakeRight = new THREE.Vector3();   // camera-local shake basis temps
 const _shakeUp    = new THREE.Vector3();
 const _tmpScale   = new THREE.Vector3();   // wheel parent world-scale probe
@@ -1178,7 +1190,21 @@ const _tmpScale   = new THREE.Vector3();   // wheel parent world-scale probe
 function animate() {
   requestAnimationFrame(animate);
 
-  const dt = Math.min(clock.getDelta(), 0.05);
+  const rawDt = clock.getDelta();
+  const dt = Math.min(rawDt, 0.05);
+
+  // Adaptive quality — fed the UNCLAMPED frame time so slow frames count.
+  // dispose() makes the targets re-allocate with the new sample count even
+  // when the pixel ratio (and so their size) did not change.
+  const q = adaptiveDpr.sample(rawDt * 1000);
+  if (q !== null) {
+    for (const rt of [composer.renderTarget1, composer.renderTarget2]) {
+      rt.samples = q.samples;
+      rt.dispose();
+    }
+    renderer.setPixelRatio(q.ratio);
+    composer.setPixelRatio(q.ratio);
+  }
   if (!state.paused) state.time += dt;
 
   // Vehicle model — integrates speed from real force limits (sim) and
@@ -1324,6 +1350,8 @@ function animate() {
         loadR: vs.loads ? vs.loads.FR / meanF : 1,
       });
     }
+    // Flow runs along car z; fog halos thin out when the camera looks along it.
+    airflow.setViewAlignment?.(camera.getWorldDirection(_viewDir).z);
     try { airflow.update(dt, state.time); } catch (e) { console.error('[airflow.update]', e); }
     try { rain.update(dt, state.time); }    catch (e) { console.error('[rain.update]', e); }
     try { cfd.update(dt, state.time); }     catch (e) { console.error('[cfd.update]', e); }

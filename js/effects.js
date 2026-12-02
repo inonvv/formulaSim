@@ -249,6 +249,19 @@ export function fogEnvelope(eta) {
 }
 
 /**
+ * Fog halo opacity scale by view direction. `align` = |camera forward · flow
+ * axis| (0 side/top view, 1 straight behind or in front). The halo opacities
+ * are budgeted for side views, where the 7 lanes overlap; looking ALONG the
+ * flow every vertex of a ribbon lands on the same pixels as well, and the
+ * additive stack washed the car out to white. Full strength up to 60° off
+ * the axis, smoothstep down to 0.25 on it.
+ */
+export function haloViewScale(align) {
+  const t = Math.max(0, Math.min(1, (Math.abs(align) - 0.5) / 0.5));
+  return 1 - 0.75 * t * t * (3 - 2 * t);
+}
+
+/**
  * Uniformly resample a traced path to exactly `n` vertices (linear interp).
  * Used on speed-bucket retrace so the new shape fits the ribbon's existing
  * Float32 buffers (allocated once per build).
@@ -1348,6 +1361,7 @@ export class AirflowEffect {
     const mat = new THREE.PointsMaterial({
       color: 0xe8f4ff,
       size: 0.075,
+      map: _makePuffTexture(),   // soft sprite — without it each point is a hard square
       transparent: true,
       opacity: 0,
       depthWrite: false,
@@ -1384,6 +1398,9 @@ export class AirflowEffect {
   /* Exact car-frame road bend (pathBendTable in track-path.js), refreshed
      per frame by main.js. Ribbons offset by bendLookup(table, z). */
   setPathBend(table) { this._pathBend = table; }
+
+  /* |camera forward · flow axis| from main.js, per frame (see haloViewScale). */
+  setViewAlignment(a) { this._viewAlign = a || 0; }
 
   /* ARCADE crosswind (game plan Phase C) — apparent lateral wind from the
    * strafe. main.js passes −vx (strafe right, vx > 0 ⇒ air sweeps −x in
@@ -1620,10 +1637,12 @@ export class AirflowEffect {
         // Opacities are budgeted for SIDE views: all 7 xi-lanes project onto
         // the same pixels from a low angle, so additive halos stack ×7 — the
         // old 0.65/0.30 maxima summed to a white wall that hid the car.
+        // Looking along the flow stacks deeper still — haloViewScale thins it.
+        const viewScale = haloViewScale(this._viewAlign || 0);
         R.lineMat.opacity      = ribbonOpacity;
-        R.haloMat.opacity      = 0.18 + speedFactor * 0.12;
+        R.haloMat.opacity      = (0.18 + speedFactor * 0.12) * viewScale;
         R.haloMat.size         = 0.55 + speedFactor * 0.10;
-        R.outerHaloMat.opacity = 0.05 + speedFactor * 0.07;
+        R.outerHaloMat.opacity = (0.05 + speedFactor * 0.07) * viewScale;
         R.outerHaloMat.size    = 1.10 + speedFactor * 0.20;
       }
     }
