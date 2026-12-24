@@ -12,6 +12,7 @@
  */
 
 import * as THREE from 'three';
+import { disposeTree } from './dispose.js';
 import {
   rowPose, rowWindow, poolSize, poolIndex,
   WINDOW_BEHIND, WINDOW_AHEAD,
@@ -853,7 +854,7 @@ export function buildTrack() {
 
   let sceneryObjs = [];   // [{ obj, it, key }]
   function buildScenery() {
-    for (const o of sceneryObjs) sceneryGrp.remove(o.obj);
+    for (const o of sceneryObjs) { sceneryGrp.remove(o.obj); disposeTree(o.obj); }
     sceneryObjs = [];
     for (const it of scenery.items) {
       const make = PREFABS[it.type];

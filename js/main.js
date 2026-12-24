@@ -52,6 +52,7 @@ import {
   SUN_COLOR, SUN_INTENSITY, FILL_COLOR, FILL_INTENSITY,
   RIM_COLOR, RIM_INTENSITY, EXPOSURE, SKY, BLOOM, WEATHER, ARCADE_FOG,
 } from './scene-config.js';
+import { disposeTree } from './dispose.js';
 import { MSAA_SAMPLES, createAdaptiveDpr } from './render-quality.js';
 
 /* ══════════════════════════════════════════════════════════════════
@@ -396,7 +397,8 @@ async function spawnCar(type) {
   // If another spawnCar started after us, drop this load — it's already stale.
   // Without this guard a slow initial F1 finishing after a user-clicked GT
   // would clobber state.carGroup and leave both bodies in the scene.
-  if (!carSpawnGuard.isCurrent(myToken)) return;
+  if (!carSpawnGuard.isCurrent(myToken)) { disposeTree(grp); return; }
+  const oldCar = state.carGroup;
   state.carGroup   = grp;
   state.carMeasure = grp.userData.measure ?? null;
   state.wheels   = {};
@@ -480,6 +482,7 @@ async function spawnCar(type) {
     ? [...occMeshes, ...Object.values(state.wheels).filter(Boolean)]
     : [grp];
   cfd.setCarType(type, state.carMeasure);
+  disposeTree(oldCar);   // nothing references the replaced car any more
   // Phase C: pipe the same feature-aware modifier list into CFD so the
   // pressure map sinks under inlets / low-pressure under the rear wing
   // match the airflow streamlines.
