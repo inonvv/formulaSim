@@ -1,8 +1,27 @@
-# Rally: Lancia Stratos + Mitsubishi Lancer Evo IV on Ouninpohja
+# Rally: Lancia Stratos + Mitsubishi Lancer Evo IV (first idea: Ouninpohja; now: closed lap)
 
 Status: PLAN ONLY (2026-12-24). No code written. Cars and track chosen by the user.
 Base branch: `drive-wind-tyres` (local, on top of `render-quality`). Work on a new branch `rally`.
 Tests first for every step. Read CLAUDE.md "Lessons Learned" before ground or sound work.
+
+## UPDATE: the user wants a CLOSED lap. Proposed track: Höljes (Sweden), not confirmed yet
+Rallycross circuit, mixed asphalt and gravel, in a forest, with a famous jump.
+- Road shape: OpenStreetMap, saved in `data/holjes-osm.json` ("© OpenStreetMap contributors", ODbL).
+  Every piece is tagged asphalt or gravel. `data/osm-loop.py` joins them into closed laps:
+  main lap 1204 m (published: 1.21 km), 33 % gravel (published: 40 %); with the joker lap 1228 m.
+- Published: 6 left and 5 right turns, jump up to 38 m, banked asphalt hairpin "Velodrome".
+- Not found: road width and heights. OSM has only 86 points: smooth them before use.
+- Second choice: Lohéac (France), 1080 m, 61 % dirt in OSM, no forest feel checked.
+
+What changes in the plan below if Höljes is confirmed:
+- **Step 2 (open stage) is not needed.** The closed-lap code stays as it is. The O(N²) risk is gone.
+- Step 3: use the saved shape. Heights are an estimate; say so in the data file.
+- Step 4: the surface changes ALONG the lap. `surfaceAt(s)` must set grip, texture, dust and sound,
+  and `lap-sim.js` needs the grip per point (as it now does for wind sectors).
+- Step 7: one main jump, so one place to tune and test.
+- New, optional: the joker lap as a second route. Leave it out of the first version.
+- The lap folds inside 286 x 414 m: use `sideRoomAt` / `clearanceAt` for all trees and banks.
+- Decision 1 below (stage length) is void.
 
 ## Open decisions (ask the user once, before step 1)
 1. Stage length: the real stage is about 24 km (two runs in 2025). Recommended first
