@@ -423,22 +423,6 @@ function buildLivery(grp, color, type) {
       grp.add(mesh(rBox(0.20, T, 0.60, 0.003), matS, s * 0.535, 0.442, 0.28));
     grp.add(mesh(rBox(0.12, 0.09, T, 0.004), numMat, -0.33, 0.44, 0.44));
 
-  } else if (type === 'F2') {
-    const matS = makeBodyMat(0xcccccc);
-    const matW = makeBodyMat(0xffffff);
-    grp.add(mesh(rBox(0.06, T, 2.80, 0.003), matS, 0, 0.235, -0.02));
-    grp.add(mesh(rBox(T, 0.30, 0.22, 0.002), matW, -0.875, -0.05, 0));
-
-  } else if (type === 'F3') {
-    const matW = makeBodyMat(0xffffff);
-    const matD = makeBodyMat(0x222222);
-    grp.add(mesh(rBox(T, 0.14, 1.80, 0.003), matW, -0.285, 0.26, -0.08));
-    for (const s of [-1, 1]) {
-      const ch = mesh(rBox(0.09, T, 0.30, 0.003), matD, s * 0.06, 0.165, -1.52);
-      ch.rotation.y = s * 0.35;
-      grp.add(ch);
-    }
-
   } else if (type === 'GT') {
     const matB = makeBodyMat(0x111111);
     const matW = makeBodyMat(0xffffff);
@@ -658,8 +642,8 @@ export async function buildCar(type) {
   const meta = CAR_META[type] || CAR_META.F1;
   const flag = USE_IMPORTED_MODELS;
   switch (type) {
-    case 'F2': return buildF2Procedural(meta);   // procedural-only (no GLB)
-    case 'F3': return buildF3Procedural(meta);   // procedural-only (no GLB)
+    case 'F2': return buildFormulaProcedural('F2');   // procedural-only (no GLB)
+    case 'F3': return buildFormulaProcedural('F3');   // procedural-only (no GLB)
     case 'GT':
       return (flag?.GT === true)
         ? buildGTHybrid(meta)
@@ -701,6 +685,53 @@ function measureFromWheels(wPos, wR, wW) {
   };
 }
 
+/* ── F2 / F3 specs ───────────────────────────────────────────────
+ * Wheel contract in sim units (wR, wW, fx/rx = axle half-tracks, wy = wheel
+ * centre y, zf/zr = axle z, fwZ/rwZ = wing anchor z). Everything else is in
+ * REAL metres: L = real wheelbase, nose = nose length ahead of the front
+ * axle, kw = body width factor, podA/podH = sidepod half-width / top height,
+ * airH = airbox top, wing spans, rwH = rear wing height. Paint colours are
+ * darker than they should look: the scene lighting washes mid-tones out. */
+const FORMULA_SPECS = {
+  F2: { wR: 0.328, wW: 0.318, fx: 0.76, rx: 0.74, wy: -0.04, zf: -1.38, zr: 1.48, L: 3.135,
+        fwZ: -2.36, rwZ: 1.80, nose: 1.02, kw: 1.00, podA: 0.22, podH: 0.57, airH: 0.95,
+        fwSpan: 1.80, fwFlaps: 2, rwSpan: 1.00, rwH: 0.80, fin: true,
+        paint: 0x08329a, accent: 0xb4b4b4, helmet: 0xc9c9c9, tyreMark: 0xd9a400 },
+  F3: { wR: 0.300, wW: 0.290, fx: 0.68, rx: 0.66, wy: -0.04, zf: -1.25, zr: 1.35, L: 2.880,
+        fwZ: -2.12, rwZ: 1.68, nose: 0.94, kw: 0.93, podA: 0.19, podH: 0.53, airH: 0.93,
+        fwSpan: 1.62, fwFlaps: 1, rwSpan: 0.92, rwH: 0.84, fin: false,
+        paint: 0x005a36, accent: 0x101012, helmet: 0xc79a00, tyreMark: 0xb0b0b0 },
+};
+
+/** Real-metre body frame → car-local: scale S, ground y g. */
+function formulaFrame(sp) {
+  return { S: (sp.zr - sp.zf) / sp.L, g: sp.wy - sp.wR };
+}
+
+function formulaWheelPos(sp) {
+  return {
+    wFL: [-sp.fx, sp.wy, sp.zf], wFR: [sp.fx, sp.wy, sp.zf],
+    wRL: [-sp.rx, sp.wy, sp.zr], wRR: [sp.rx, sp.wy, sp.zr],
+  };
+}
+
+/** Feature anchors (car-local) derived from the same numbers the body is built from. */
+function formulaAnchors(sp) {
+  const { S, g } = formulaFrame(sp);
+  const kd = sp.L / 3.135;
+  const A = (h, d) => ({ x: 0, y: g + h * S, z: sp.zf + d * S });
+  return {
+    cockpit:    A(0.66, 1.40 * kd),
+    halo:       A(0.84, 1.15 * kd),
+    frontWing:  { ...A(0.10, 0), z: sp.fwZ },
+    rearWing:   { ...A(sp.rwH, 0), z: sp.rwZ },
+    sidepodTop: A(sp.podH, 1.70 * kd),
+    floor:      { ...A(0.06, 0), z: 0 },
+    diffuser:   A(0.12, sp.L + 0.30),
+    noseTip:    A(0.21, -sp.nose),
+  };
+}
+
 /**
  * Per-feature anchor coordinates in car-LOCAL space (pre-baseY lift).
  * Each anchor is { x, y, z } in car-local coordinates, matching the authored
@@ -722,26 +753,8 @@ const PROCEDURAL_ANCHORS = {
     diffuser:   { x: 0, y:-0.044,z:  1.93 },   // diffuser centre
     noseTip:    { x: 0, y: 0.08, z: -2.72 },   // ogiveNose apex
   },
-  F2: {
-    cockpit:    { x: 0, y: 0.50, z: 0.30 },
-    halo:       { x: 0, y: 0.92, z: 0.42 },
-    frontWing:  { x: 0, y: 0.04, z: -2.36 },
-    rearWing:   { x: 0, y: 0.90, z:  1.80 },
-    sidepodTop: { x: 0, y: 0.42, z:  0.22 },
-    floor:      { x: 0, y: 0.04, z:  0.00 },
-    diffuser:   { x: 0, y:-0.042,z:  1.80 },
-    noseTip:    { x: 0, y: 0.08, z: -2.48 },
-  },
-  F3: {
-    cockpit:    { x: 0, y: 0.46, z: 0.38 },
-    halo:       { x: 0, y: 0.92, z: 0.42 },
-    frontWing:  { x: 0, y: 0.04, z: -2.12 },
-    rearWing:   { x: 0, y: 0.82, z:  1.68 },
-    sidepodTop: { x: 0, y: 0.38, z:  0.24 },
-    floor:      { x: 0, y: 0.036,z:  0.00 },
-    diffuser:   { x: 0, y:-0.038,z:  1.68 },
-    noseTip:    { x: 0, y: 0.08, z: -2.24 },
-  },
+  F2: formulaAnchors(FORMULA_SPECS.F2),
+  F3: formulaAnchors(FORMULA_SPECS.F3),
   GT: {
     cockpit:    { x: 0, y: 0.60, z: 0.00 },    // roof interior / driver head
     halo:       { x: 0, y: 0.72, z: 0.12 },    // GT uses roof peak as "halo"
@@ -1074,366 +1087,353 @@ function buildF1Procedural({ color }) {
 }
 
 /* ════════════════════════════════════════════════════════════════
-   F2  —  Dallara F2-2018 style
-   Wheelbase ~2.85 u  |  Track ~1.50 u  |  Wheel radius 0.328 u
+   F2 / F3  —  lofted-surface open-wheelers (Dallara F2-2018 / F3-2019 style)
+
+   Bodywork is authored in REAL metres in a frame whose origin is on the
+   ground under the front axle: x = lateral, y = height above ground,
+   z = distance behind the front axle. The body group is scaled by
+   S = sim wheelbase / real wheelbase, so proportions stay true to the real
+   car while the wheel contract (FORMULA_SPECS) stays the sim's own.
 ════════════════════════════════════════════════════════════════ */
-function buildF2Procedural({ color }) {
-  const grp = new THREE.Group();
-  grp.name = 'car';
 
-  const matBody   = makeBodyMat(color);
-  const matCarbon = makeCarbonMat(0x101010, 0.45, 0.58);
-  const matTyre   = makeMat(0x0d0d0d, 0.92, 0.04);
-  const matHub    = makeMat(0xd8d8d8, 0.10, 1.00);
-  const matCockpit= makeMat(0x050505, 0.05, 0.20, 0x001122, 0.45);
-  const matHalo   = makeMat(0xcccccc, 0.08, 1.00);
-  const matHelmet = makeBodyMat(0xeeeeee);
-
-  /* ── FLOOR ────────────────────────────────────────────────── */
-  grp.add(mesh(box(1.28, 0.060, 3.70), matCarbon, 0, 0.04, 0.00));
-  for (const s of [-1, 1]) {
-    grp.add(mesh(box(0.024, 0.085, 3.30), matCarbon, s * 0.63, 0.07, 0.10));
+/** Monotone cubic (PCHIP) interpolant through (xs, ys): smooth, no overshoot. */
+function pchip(xs, ys) {
+  const n = xs.length, h = [], dl = [], m = new Array(n).fill(0);
+  for (let i = 0; i < n - 1; i++) { h.push(xs[i + 1] - xs[i]); dl.push((ys[i + 1] - ys[i]) / h[i]); }
+  if (n > 1) { m[0] = dl[0]; m[n - 1] = dl[n - 2]; }
+  for (let i = 1; i < n - 1; i++) {
+    m[i] = dl[i - 1] * dl[i] <= 0 ? 0 : 2 * dl[i - 1] * dl[i] / (dl[i - 1] + dl[i]);
   }
-
-  /* ── MONOCOQUE — 4 rounded-edge layers ───────────────────── */
-  grp.add(mesh(rBox(0.76, 0.11, 3.30, 0.040), matBody, 0, 0.12, 0.05));
-  grp.add(mesh(ovalPod(0.62, 0.22, 2.65), matBody, 0, 0.28, -0.06));
-  grp.add(mesh(ovalPod(0.48, 0.17, 1.70), matBody, 0, 0.44, -0.10));
-  // Layer 4: shoulder-level sill
-  grp.add(mesh(rBox(0.36, 0.10, 1.16, 0.108), matBody, 0, 0.54, -0.07));
-
-  /* ── SIDEPODS — 2022+ sharp-sidepod geometry (F2 ~85% scale) ─ */
-  for (const s of [-1, 1]) {
-    // Main pod volume — smooth tapering oval barrel
-    grp.add(mesh(ovalSweep(0.30, 0.28, 0.18, 0.15, 1.60), matBody, s * 0.465, 0.19, 0.26));
-    // Undercut angled panel
-    const ucPanel = mesh(box(0.11, 0.15, 1.48), matCarbon, s * 0.520, 0.085, 0.28);
-    ucPanel.rotation.z = s * 0.35;
-    grp.add(ucPanel);
-    // Inlet mouth — sharp rectangular
-    grp.add(mesh(rBox(0.055, 0.272, 0.051, 0.008), matCockpit, s * 0.449, 0.19, -0.55));
-    // Carbon fibre inlet surround lip
-    grp.add(mesh(rBox(0.068, 0.289, 0.014, 0.005), matCarbon, s * 0.449, 0.19, -0.55));
-    // Central divider vane
-    grp.add(mesh(box(0.009, 0.255, 0.041), matCarbon, s * 0.449, 0.19, -0.55));
-    // Leading edge wedge
-    const ledge = mesh(rBox(0.015, 0.289, 0.085, 0.006), matCarbon, s * 0.416, 0.19, -0.57);
-    ledge.rotation.y = s * 0.12;
-    grp.add(ledge);
-    // Louver mounting rail
-    grp.add(mesh(box(0.204, 0.010, 0.391), matCarbon, s * 0.416, 0.365, 0.58));
-    // Heat exchanger exit louvers — 5 slats
-    for (let li = 0; li < 5; li++) {
-      const louver = mesh(box(0.187, 0.024, 0.306), matCarbon, s * 0.416, 0.357 - li * 0.010, 0.595 + li * 0.221);
-      louver.rotation.x = -0.15;
-      grp.add(louver);
-    }
-    // Top winglet fin
-    const finGeo = wingGeo(0.153, 0.102, 0.015);
-    const fin = mesh(finGeo, matCarbon, s * 0.451, 0.391, 0.187);
-    fin.rotation.y = s * 0.22;
-    grp.add(fin);
-    // Bargeboard (3 vanes — F2 spec)
-    for (let bi = 0; bi < 3; bi++) {
-      const v = mesh(box(0.020, 0.19, 0.14), matCarbon, s * (0.36 + bi * 0.06), 0.07, -0.60 + bi * 0.04);
-      v.rotation.y = s * (0.10 + bi * 0.06);
-      grp.add(v);
-    }
-  }
-
-  /* ── ENGINE COVER — single tapering oval spine ─────────────── */
-  grp.add(mesh(ovalSweep(0.48, 0.27, 0.26, 0.14, 1.44), matBody, 0, 0.34, 1.44));
-  // Intake
-  grp.add(mesh(box(0.14, 0.28, 0.18), matCarbon, 0, 0.54, 0.90));
-  grp.add(mesh(cone(0.070, 0.18, 12), matCarbon, 0, 0.68, 0.80, -Math.PI / 2, 0, 0));
-
-  /* ── NOSE — sculpted transitions + oval tip ───────────────── */
-  grp.add(mesh(rBox(0.46, 0.17, 0.80, 0.06), matBody, 0, 0.15, -1.64));
-  grp.add(mesh(rBox(0.30, 0.14, 0.80, 0.05), matBody, 0, 0.11, -2.06));
-  grp.add(mesh(ogiveNose(0.28, 0.12, 0.47), matBody, 0, 0.09, -2.44));
-
-  /* ── COCKPIT ──────────────────────────────────────────────── */
-  grp.add(mesh(rBox(0.52, 0.35, 1.12, 0.06), matCockpit, 0, 0.42, 0.42));
-  grp.add(mesh(rBox(0.62, 0.044, 1.14, 0.015), matCarbon, 0, 0.60, 0.42));
-  grp.add(mesh(box(0.20, 0.12, 0.20), makeMat(0x1155cc, 0.65, 0.05), 0, 0.50, 0.72));
-
-  /* ── DRIVER HELMET ────────────────────────────────────────── */
-  grp.add(mesh(sph(0.155, 20, 16), matHelmet, 0, 0.67, 0.24));
-  grp.add(mesh(new THREE.SphereGeometry(0.158, 20, 16, 0.6, 2.0, 0.5, 1.2),
-    new THREE.MeshPhysicalMaterial({ color: 0x334455, transmission: 0.5, roughness: 0.04, metalness: 0.1, transparent: true, opacity: 0.78, depthWrite: false }),
-    0, 0.67, 0.24));
-
-  /* ── HALO — smooth CatmullRom arch (TubeGeometry) ─────────── */
-  const haloCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3( 0, 0.40, 0.10),
-    new THREE.Vector3( 0, 0.94, 0.10),
-    new THREE.Vector3( 0, 1.00, 0.28),
-    new THREE.Vector3( 0, 1.00, 0.46),
-    new THREE.Vector3( 0, 1.00, 0.64),
-    new THREE.Vector3( 0, 0.94, 0.82),
-    new THREE.Vector3( 0, 0.40, 0.82),
-  ]);
-  grp.add(mesh(new THREE.TubeGeometry(haloCurve, 38, 0.030, 12, false), matHalo));
-  for (const s of [-1, 1]) {
-    grp.add(mesh(cyl(0.020, 0.020, 0.44, 10), matHalo, s * 0.24, 0.60, 0.46, 0, 0, s * 0.58));
-  }
-  // Central forward keel
-  grp.add(rod(0, 0.40, 0.10,  0, 0.34, -0.25,  0.022, matHalo));
-
-  /* ── MIRRORS ─────────────────────────────────────────────── */
-  for (const s of [-1, 1]) {
-    grp.add(mesh(rBox(0.020, 0.058, 0.06, 0.006), matCarbon, s * 0.32, 0.66, -0.30));
-    grp.add(mesh(rBox(0.025, 0.064, 0.18, 0.006), matBody, s * 0.35, 0.66, -0.28));
-  }
-
-  /* ── FRONT WING — 3-element airfoil ──────────────────────── */
-  grp.add(mesh(wingGeo(1.60, 0.28, 0.065), matBody, 0, 0.022, -2.48));
-  grp.add(mesh(wingGeo(1.44, 0.20, 0.050), matBody, 0, 0.072, -2.40));
-  grp.add(mesh(wingGeo(1.20, 0.15, 0.040), matBody, 0, 0.114, -2.34));
-  for (const s of [-1, 1]) {
-    grp.add(mesh(box(0.038, 0.136, 0.30), matCarbon, s * 0.80, 0.036, -2.48));
-    const can = mesh(box(0.20, 0.020, 0.18), matBody, s * 0.66, 0.036, -2.44);
-    can.rotation.y = s * 0.22;
-    grp.add(can);
-    for (let fi = 0; fi < 3; fi++) {
-      grp.add(mesh(box(0.020, 0.090, 0.26), matCarbon, s * (0.26 + fi * 0.16), 0.050, -2.46));
-    }
-  }
-  for (const s of [-1, 1]) {
-    grp.add(mesh(cyl(0.016, 0.018, 0.20, 8), matCarbon, s * 0.20, -0.076, -2.40));
-  }
-
-  /* ── REAR WING ────────────────────────────────────────────── */
-  const rearWingGrp = new THREE.Group();
-  rearWingGrp.position.set(0, 0.90, 1.80);
-  rearWingGrp.add(mesh(wingGeo(1.74, 0.30, 0.090), matBody, 0, 0, 0));
-  rearWingGrp.add(mesh(wingGeo(1.74, 0.22, 0.070), matBody, 0, -0.10, -0.06));
-  for (const s of [-1, 1]) {
-    rearWingGrp.add(mesh(box(0.038, 0.48, 0.34), matCarbon, s * 0.87, -0.20, 0));
-  }
-  rearWingGrp.add(mesh(cyl(0.034, 0.050, 0.64, 10), matCarbon, 0, -0.30, 0));
-  rearWingGrp.add(mesh(wingGeo(0.82, 0.20, 0.055), matCarbon, 0, -0.38, -0.06));
-  grp.add(rearWingGrp);
-
-  /* ── DIFFUSER ─────────────────────────────────────────────── */
-  const diffF2 = mesh(box(1.00, 0.054, 0.88), matCarbon, 0, -0.042, 1.80);
-  diffF2.rotation.x = -0.24;
-  grp.add(diffF2);
-  for (let di = -1; di <= 1; di++) {
-    grp.add(mesh(box(0.018, 0.066, 0.78), matCarbon, di * 0.28, -0.034, 1.78));
-  }
-
-  /* ── EXHAUST ──────────────────────────────────────────────── */
-  grp.add(mesh(cyl(0.036, 0.040, 0.16, 12), matCarbon, 0.10, 0.22, 2.00));
-
-  /* ── SUSPENSION ───────────────────────────────────────────── */
-  {
-    const fz = -1.38, rz = 1.48;
-    for (const s of [-1, 1]) {
-      // Front corner
-      grp.add(rod(s*0.62, -0.10, fz,  s*0.62,  0.22, fz,  0.018, matCarbon)); // upright
-      grp.add(rod(s*0.62,  0.20, fz,  s*0.30,  0.26, fz-0.18,  0.013, matCarbon)); // upper front arm
-      grp.add(rod(s*0.62,  0.20, fz,  s*0.30,  0.26, fz+0.18,  0.013, matCarbon)); // upper rear arm
-      grp.add(rod(s*0.62, -0.10, fz,  s*0.28,  0.00, fz-0.20,  0.013, matCarbon)); // lower front arm
-      grp.add(rod(s*0.62, -0.10, fz,  s*0.28,  0.00, fz+0.20,  0.013, matCarbon)); // lower rear arm
-      grp.add(rod(s*0.60,  0.00, fz,  s*0.22,  0.30, fz,        0.008, matCarbon)); // push rod
-      grp.add(rod(s*0.62, -0.10, fz,  s*0.13, -0.06, fz+0.02,  0.008, matCarbon)); // track rod
-      // Rear corner
-      grp.add(rod(s*0.60, -0.10, rz,  s*0.60,  0.22, rz,  0.018, matCarbon)); // upright
-      grp.add(rod(s*0.60,  0.20, rz,  s*0.26,  0.24, rz-0.18,  0.013, matCarbon)); // upper front arm
-      grp.add(rod(s*0.60,  0.20, rz,  s*0.26,  0.24, rz+0.18,  0.013, matCarbon)); // upper rear arm
-      grp.add(rod(s*0.60, -0.10, rz,  s*0.24,  0.00, rz-0.20,  0.013, matCarbon)); // lower front arm
-      grp.add(rod(s*0.60, -0.10, rz,  s*0.24,  0.00, rz+0.20,  0.013, matCarbon)); // lower rear arm
-      grp.add(rod(s*0.58,  0.00, rz,  s*0.20,  0.28, rz,        0.008, matCarbon)); // pull rod
-      grp.add(rod(s*0.60, -0.10, rz,  s*0.11, -0.06, rz+0.02,  0.008, matCarbon)); // toe link
-    }
-    // Anti-roll bars
-    grp.add(mesh(cyl(0.010, 0.010, 1.24, 8), matCarbon, 0, 0.14, fz, 0, 0, Math.PI / 2));
-    grp.add(mesh(cyl(0.010, 0.010, 1.20, 8), matCarbon, 0, 0.14, rz, 0, 0, Math.PI / 2));
-  }
-
-  /* ── WHEELS ───────────────────────────────────────────────── */
-  const wR = 0.328, wW = 0.318;
-  const wPos = {
-    wFL: [-0.76, -0.04, -1.38],
-    wFR: [ 0.76, -0.04, -1.38],
-    wRL: [-0.74, -0.04,  1.48],
-    wRR: [ 0.74, -0.04,  1.48],
+  return (x) => {
+    if (x <= xs[0]) return ys[0];
+    if (x >= xs[n - 1]) return ys[n - 1];
+    let i = 0; while (x > xs[i + 1]) i++;
+    const t = (x - xs[i]) / h[i], t2 = t * t, t3 = t2 * t;
+    return (2 * t3 - 3 * t2 + 1) * ys[i] + (t3 - 2 * t2 + t) * h[i] * m[i]
+         + (-2 * t3 + 3 * t2) * ys[i + 1] + (t3 - t2) * h[i] * m[i + 1];
   };
-  Object.entries(wPos).forEach(([n, [x, y, z]]) => {
-    const w = wheel(wR, wW, matHub, matTyre, n);
-    w.name = n; w.position.set(x, y, z); grp.add(w);
-  });
+}
 
-  buildLivery(grp, color, 'F2');
-  const measure = measureFromWheels(wPos, wR, wW);
-  measure.anchors = proceduralAnchors('F2');
-  grp.userData.measure = measure;
-  grp.userData.baseY   = TRACK.SURFACE_Y - measure.groundContactY;
-  grp.position.y       = grp.userData.baseY;
+/** Smooth closed skin through cross-sections placed along z.
+ *  Each section: { d, a, hb, ht, xc = 0, e = 2.6 } = station, half-width,
+ *  bottom height, top height, lateral centre, superellipse exponent
+ *  (2 = ellipse, higher = boxier). `paint({ d, x, fr })` returns a linear
+ *  [r, g, b] per vertex (fr = 0 at the section bottom, 1 at the top). */
+function loft(secs, { ring = 32, step = 0.05, paint = null } = {}) {
+  const ds = secs.map(s => s.d);
+  const f = {};
+  for (const k of ['a', 'hb', 'ht', 'xc', 'e']) {
+    f[k] = pchip(ds, secs.map(s => s[k] ?? (k === 'xc' ? 0 : 2.6)));
+  }
+  const stations = [];
+  for (let i = 0; i < ds.length - 1; i++) {
+    const n = Math.max(1, Math.ceil((ds[i + 1] - ds[i]) / step));
+    for (let j = 0; j < n; j++) stations.push(ds[i] + (ds[i + 1] - ds[i]) * j / n);
+  }
+  stations.push(ds[ds.length - 1]);
+
+  const nV = stations.length * ring + 2;
+  const pos = new Float32Array(nV * 3), col = paint ? new Float32Array(nV * 3) : null, idx = [];
+  let vi = 0;
+  const put = (x, y, z, d, fr) => {
+    pos[vi * 3] = x; pos[vi * 3 + 1] = y; pos[vi * 3 + 2] = z;
+    if (col) { const c = paint({ d, x, fr }); col[vi * 3] = c[0]; col[vi * 3 + 1] = c[1]; col[vi * 3 + 2] = c[2]; }
+    vi++;
+  };
+  const sp = (v, e) => Math.sign(v) * Math.pow(Math.abs(v), 2 / e);
+  for (const d of stations) {
+    const a = f.a(d), hb = f.hb(d), ht = f.ht(d), xc = f.xc(d), e = f.e(d);
+    const yc = (hb + ht) / 2, b = (ht - hb) / 2;
+    for (let i = 0; i < ring; i++) {
+      const th = (i / ring) * Math.PI * 2, sy = sp(Math.sin(th), e);
+      put(xc + a * sp(Math.cos(th), e), yc + b * sy, d, d, (sy + 1) / 2);
+    }
+  }
+  const d0 = stations[0], d1 = stations[stations.length - 1];
+  const capF = vi; put(f.xc(d0), (f.hb(d0) + f.ht(d0)) / 2, d0, d0, 0.5);
+  const capR = vi; put(f.xc(d1), (f.hb(d1) + f.ht(d1)) / 2, d1, d1, 0.5);
+  for (let si = 0; si < stations.length - 1; si++) {
+    for (let i = 0; i < ring; i++) {
+      const p = si * ring + i, q = si * ring + (i + 1) % ring, r = (si + 1) * ring + (i + 1) % ring, s = (si + 1) * ring + i;
+      idx.push(p, q, r, p, r, s);
+    }
+  }
+  const rB = (stations.length - 1) * ring;
+  for (let i = 0; i < ring; i++) {
+    idx.push(capF, (i + 1) % ring, i);
+    idx.push(capR, rB + i, rB + (i + 1) % ring);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  if (col) geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** Thin vertical plate cut from a side-view outline [[z, y], …]; centred on x. */
+function profilePlate(pts, thick) {
+  const g = new THREE.ExtrudeGeometry(
+    new THREE.Shape(pts.map(([z, y]) => new THREE.Vector2(z, y))),
+    { depth: thick, bevelEnabled: false });
+  g.rotateY(-Math.PI / 2);
+  g.translate(thick / 2, 0, 0);
+  return g;
+}
+
+/** Slick racing wheel: round-shouldered tyre, open spoked rim on both faces,
+ *  brake disc + caliper (same names and materials as `wheel()`). Axle along x. */
+function formulaWheel(R, w, markColor, wheelName = '') {
+  const grp = new THREE.Group();
+  const matTyre = makeMat(0x0b0b0b, 0.95, 0.02);
+  const matRim  = makeMat(0x17181b, 0.38, 0.75);
+  const matLip  = makeMat(0x8a8d92, 0.25, 0.90);
+
+  const tyre = mesh(new THREE.LatheGeometry([
+    [0.60, -0.46], [0.82, -0.50], [0.95, -0.47], [1.00, -0.38],
+    [1.00,  0.38], [0.95,  0.47], [0.82,  0.50], [0.60,  0.46],
+  ].map(([r, y]) => new THREE.Vector2(r * R, y * w)), 56), matTyre);
+  tyre.rotation.z = Math.PI / 2;
+  grp.add(tyre);
+
+  const barrel = mesh(new THREE.CylinderGeometry(0.60 * R, 0.60 * R, w * 0.92, 40, 1, true),
+    new THREE.MeshStandardMaterial({ color: 0x0c0c0e, roughness: 0.6, metalness: 0.5, side: 2 }));   // 2 = THREE.DoubleSide (literal: the test mocks of three do not export it)
+  barrel.rotation.z = Math.PI / 2;
+  grp.add(barrel);
+  const hub = mesh(cyl(0.13 * R, 0.13 * R, w * 0.84, 20), matRim);
+  hub.rotation.z = Math.PI / 2;
+  grp.add(hub);
+
+  for (const side of [-1, 1]) {
+    const fx = side * w * 0.40;
+    for (let i = 0; i < 10; i++) {
+      const a = (i / 10) * Math.PI * 2;
+      const spoke = mesh(box(0.014, 0.50 * R, 0.030), matRim, fx, 0.34 * R * Math.cos(a), 0.34 * R * Math.sin(a), a);
+      grp.add(spoke);
+    }
+    grp.add(mesh(new THREE.TorusGeometry(0.60 * R, 0.012, 8, 48), matLip, side * w * 0.455, 0, 0, 0, Math.PI / 2));
+    grp.add(mesh(new THREE.TorusGeometry(0.80 * R, 0.005, 6, 48), makeMat(markColor, 0.7, 0.0), side * w * 0.498, 0, 0, 0, Math.PI / 2));
+    const nut = mesh(cyl(0.06 * R, 0.06 * R, 0.03, 6), matLip, side * w * 0.43);
+    nut.rotation.z = Math.PI / 2;
+    grp.add(nut);
+  }
+
+  const brakeMat = new THREE.MeshStandardMaterial({
+    color: 0x1a1a1a, roughness: 0.35, metalness: 0.85,
+    emissive: new THREE.Color(0xff3300), emissiveIntensity: 0,
+  });
+  const disc = new THREE.Mesh(cyl(R * 0.50, R * 0.50, 0.030, 32), brakeMat);
+  disc.name = `brake_${wheelName}`;
+  disc.rotation.z = Math.PI / 2;
+  grp.add(disc);
+  const caliperMat = new THREE.MeshPhysicalMaterial({
+    color: 0xdd1100, roughness: 0.18, metalness: 0.60, clearcoat: 0.8, clearcoatRoughness: 0.12,
+    emissive: new THREE.Color(0xff3300), emissiveIntensity: 0,
+  });
+  const caliper = new THREE.Mesh(rBox(0.07, 0.16, 0.10, 0.010), caliperMat);
+  caliper.name = `brake_cal_${wheelName}`;
+  caliper.position.set(0, 0, R * 0.42);
+  grp.add(caliper);
+
+  grp.castShadow = true;
   return grp;
 }
 
-/* ════════════════════════════════════════════════════════════════
-   F3  —  Dallara F3-2019 style
-   Wheelbase ~2.60 u  |  Track ~1.36 u  |  Wheel radius 0.300 u
-════════════════════════════════════════════════════════════════ */
-function buildF3Procedural({ color }) {
+function buildFormulaProcedural(type) {
+  const sp = FORMULA_SPECS[type];
+  const { S, g } = formulaFrame(sp);
+  const L = sp.L, kd = L / 3.135, kw = sp.kw, n = sp.nose;
+  const D = d => d * kd;                       // stations behind the front axle scale with wheelbase
+
   const grp = new THREE.Group();
   grp.name = 'car';
+  const body = new THREE.Group();
+  body.position.set(0, g, sp.zf);
+  body.scale.set(S, S, S);
+  grp.add(body);
 
-  const matBody   = makeBodyMat(color);
-  const matCarbon = makeCarbonMat(0x141414, 0.52, 0.52);
-  const matTyre   = makeMat(0x0d0d0d, 0.92, 0.04);
-  const matHub    = makeMat(0xcccccc, 0.12, 0.95);
-  const matCockpit= makeMat(0x050505, 0.05, 0.20, 0x000d1a, 0.40);
-  const matHalo   = makeMat(0xcccccc, 0.10, 0.95);
-  const matHelmet = makeBodyMat(0xffd700);
+  /* ── materials ─────────────────────────────────────────────── */
+  const color = sp.paint;
+  const paintOpts = { roughness: 0.36, metalness: 0.10, clearcoat: 0.6, clearcoatRoughness: 0.12, envMapIntensity: 0.55 };
+  const matPaint  = new THREE.MeshPhysicalMaterial({ color: 0xffffff, vertexColors: true, ...paintOpts });
+  const matBody   = new THREE.MeshPhysicalMaterial({ color, ...paintOpts });
+  const matPlate  = makeMat(0x0a0a0c, 0.50, 0.25);            // satin black: plates, rods
+  const matAccent = new THREE.MeshPhysicalMaterial({ color: sp.accent, ...paintOpts });
+  const matCarbon = makeCarbonMat(0x0c0c0d, 0.48, 0.45);
+  const matDark   = makeMat(0x030304, 0.55, 0.10);
+  const matHalo   = makeMat(0x16171a, 0.35, 0.60);
+  const lin = hex => { const c = new THREE.Color(hex); return [c.r, c.g, c.b]; };
+  const cBody = lin(color), cAccent = lin(sp.accent), cCarbon = lin(0x0b0b0c);
 
-  /* ── FLOOR ────────────────────────────────────────────────── */
-  grp.add(mesh(box(1.14, 0.055, 3.35), matCarbon, 0, 0.036, 0.00));
-  for (const s of [-1, 1]) {
-    grp.add(mesh(box(0.020, 0.070, 2.90), matCarbon, s * 0.56, 0.060, 0.10));
-  }
-
-  /* ── MONOCOQUE — 4 rounded-edge layers ───────────────────── */
-  grp.add(mesh(rBox(0.70, 0.10, 2.95, 0.040), matBody, 0, 0.11, 0.04));
-  grp.add(mesh(ovalPod(0.56, 0.20, 2.35), matBody, 0, 0.26, -0.08));
-  grp.add(mesh(ovalPod(0.44, 0.15, 1.52), matBody, 0, 0.40, -0.10));
-  // Layer 4: shoulder taper
-  grp.add(mesh(rBox(0.33, 0.09, 1.06, 0.096), matBody, 0, 0.49, -0.08));
-
-  /* ── SIDEPODS ─────────────────────────────────────────────── */
-  for (const s of [-1, 1]) {
-    // Main pod volume — smooth tapering oval barrel
-    grp.add(mesh(ovalSweep(0.26, 0.25, 0.16, 0.14, 1.28), matBody, s * 0.450, 0.18, 0.24));
-    grp.add(mesh(box(0.09, 0.14, 1.18), matCarbon, s * 0.498, 0.10, 0.28));
-    grp.add(mesh(box(0.044, 0.22, 0.044), matCockpit, s * 0.440, 0.18, -0.50));
-  }
-
-  /* ── ENGINE COVER — single tapering oval spine ─────────────── */
-  grp.add(mesh(ovalSweep(0.42, 0.22, 0.24, 0.13, 1.24), matBody, 0, 0.30, 1.38));
-  grp.add(mesh(box(0.12, 0.24, 0.15), matCarbon, 0, 0.46, 0.84));
-  grp.add(mesh(cone(0.060, 0.15, 12), matCarbon, 0, 0.58, 0.76, -Math.PI / 2, 0, 0));
-
-  /* ── NOSE — sculpted transitions + oval tip ───────────────── */
-  grp.add(mesh(rBox(0.42, 0.15, 0.72, 0.05), matBody, 0, 0.13, -1.52));
-  grp.add(mesh(rBox(0.27, 0.12, 0.72, 0.04), matBody, 0, 0.10, -1.90));
-  grp.add(mesh(ogiveNose(0.24, 0.11, 0.43), matBody, 0, 0.08, -2.22));
-
-  /* ── COCKPIT ──────────────────────────────────────────────── */
-  grp.add(mesh(rBox(0.48, 0.30, 1.02, 0.06), matCockpit, 0, 0.38, 0.38));
-  grp.add(mesh(rBox(0.56, 0.040, 1.04, 0.015), matCarbon, 0, 0.55, 0.38));
-  grp.add(mesh(box(0.18, 0.10, 0.18), makeMat(0x003399, 0.65, 0.05), 0, 0.46, 0.66));
-
-  /* ── DRIVER HELMET ────────────────────────────────────────── */
-  grp.add(mesh(sph(0.145, 18, 14), matHelmet, 0, 0.61, 0.22));
-  grp.add(mesh(new THREE.SphereGeometry(0.148, 18, 14, 0.6, 2.0, 0.5, 1.2),
-    new THREE.MeshPhysicalMaterial({ color: 0x445522, transmission: 0.5, roughness: 0.04, metalness: 0.1, transparent: true, opacity: 0.75, depthWrite: false }),
-    0, 0.61, 0.22));
-
-  /* ── HALO — smooth CatmullRom arch (TubeGeometry) ─────────── */
-  const haloCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3( 0, 0.37, 0.08),
-    new THREE.Vector3( 0, 0.86, 0.08),
-    new THREE.Vector3( 0, 0.92, 0.24),
-    new THREE.Vector3( 0, 0.92, 0.42),
-    new THREE.Vector3( 0, 0.92, 0.60),
-    new THREE.Vector3( 0, 0.86, 0.76),
-    new THREE.Vector3( 0, 0.37, 0.76),
-  ]);
-  grp.add(mesh(new THREE.TubeGeometry(haloCurve, 36, 0.028, 12, false), matHalo));
-  for (const s of [-1, 1]) {
-    grp.add(mesh(cyl(0.018, 0.018, 0.38, 10), matHalo, s * 0.22, 0.54, 0.42, 0, 0, s * 0.56));
-  }
-  // Central forward keel
-  grp.add(rod(0, 0.37, 0.08,  0, 0.30, -0.22,  0.020, matHalo));
-
-  /* ── MIRRORS ─────────────────────────────────────────────── */
-  for (const s of [-1, 1]) {
-    grp.add(mesh(rBox(0.018, 0.052, 0.055, 0.006), matCarbon, s * 0.28, 0.60, -0.26));
-    grp.add(mesh(rBox(0.022, 0.058, 0.15, 0.006), matBody, s * 0.30, 0.60, -0.24));
-  }
-
-  /* ── FRONT WING — 2-element airfoil + small flap ─────────── */
-  grp.add(mesh(wingGeo(1.46, 0.24, 0.055), matBody, 0, 0.020, -2.24));
-  grp.add(mesh(wingGeo(1.30, 0.17, 0.042), matBody, 0, 0.068, -2.17));
-  grp.add(mesh(wingGeo(0.80, 0.12, 0.034), matBody, 0, 0.102, -2.12));
-  for (const s of [-1, 1]) {
-    grp.add(mesh(box(0.034, 0.110, 0.26), matCarbon, s * 0.73, 0.030, -2.24));
-    for (let fi = 0; fi < 2; fi++) {
-      grp.add(mesh(box(0.018, 0.078, 0.22), matCarbon, s * (0.24 + fi * 0.18), 0.044, -2.22));
-    }
-  }
-  for (const s of [-1, 1]) {
-    grp.add(mesh(cyl(0.014, 0.016, 0.17, 8), matCarbon, s * 0.18, -0.066, -2.17));
-  }
-
-  /* ── REAR WING ────────────────────────────────────────────── */
-  const rearWingGrp = new THREE.Group();
-  rearWingGrp.position.set(0, 0.82, 1.68);
-  rearWingGrp.add(mesh(wingGeo(1.56, 0.26, 0.080), matBody, 0, 0, 0));
-  rearWingGrp.add(mesh(wingGeo(1.56, 0.18, 0.062), matBody, 0, -0.09, -0.05));
-  for (const s of [-1, 1]) {
-    rearWingGrp.add(mesh(box(0.034, 0.42, 0.28), matCarbon, s * 0.78, -0.18, 0));
-  }
-  rearWingGrp.add(mesh(cyl(0.032, 0.046, 0.56, 10), matCarbon, 0, -0.28, 0));
-  grp.add(rearWingGrp);
-
-  /* ── DIFFUSER ─────────────────────────────────────────────── */
-  const diffF3 = mesh(box(0.88, 0.048, 0.76), matCarbon, 0, -0.038, 1.68);
-  diffF3.rotation.x = -0.22;
-  grp.add(diffF3);
-  for (let di = -1; di <= 1; di++) {
-    grp.add(mesh(box(0.016, 0.058, 0.68), matCarbon, di * 0.24, -0.030, 1.66));
-  }
-
-  /* ── EXHAUST ──────────────────────────────────────────────── */
-  grp.add(mesh(cyl(0.032, 0.036, 0.14, 12), matCarbon, 0.09, 0.20, 1.90));
-
-  /* ── SUSPENSION ───────────────────────────────────────────── */
-  {
-    const fz = -1.25, rz = 1.35;
-    for (const s of [-1, 1]) {
-      // Front corner
-      grp.add(rod(s*0.54, -0.10, fz,  s*0.54,  0.22, fz,  0.018, matCarbon)); // upright
-      grp.add(rod(s*0.54,  0.20, fz,  s*0.28,  0.26, fz-0.18,  0.013, matCarbon)); // upper front arm
-      grp.add(rod(s*0.54,  0.20, fz,  s*0.28,  0.26, fz+0.18,  0.013, matCarbon)); // upper rear arm
-      grp.add(rod(s*0.54, -0.10, fz,  s*0.26,  0.00, fz-0.20,  0.013, matCarbon)); // lower front arm
-      grp.add(rod(s*0.54, -0.10, fz,  s*0.26,  0.00, fz+0.20,  0.013, matCarbon)); // lower rear arm
-      grp.add(rod(s*0.52,  0.00, fz,  s*0.20,  0.30, fz,        0.008, matCarbon)); // push rod
-      grp.add(rod(s*0.54, -0.10, fz,  s*0.12, -0.06, fz+0.02,  0.008, matCarbon)); // track rod
-      // Rear corner
-      grp.add(rod(s*0.52, -0.10, rz,  s*0.52,  0.22, rz,  0.018, matCarbon)); // upright
-      grp.add(rod(s*0.52,  0.20, rz,  s*0.24,  0.24, rz-0.18,  0.013, matCarbon)); // upper front arm
-      grp.add(rod(s*0.52,  0.20, rz,  s*0.24,  0.24, rz+0.18,  0.013, matCarbon)); // upper rear arm
-      grp.add(rod(s*0.52, -0.10, rz,  s*0.22,  0.00, rz-0.20,  0.013, matCarbon)); // lower front arm
-      grp.add(rod(s*0.52, -0.10, rz,  s*0.22,  0.00, rz+0.20,  0.013, matCarbon)); // lower rear arm
-      grp.add(rod(s*0.50,  0.00, rz,  s*0.18,  0.28, rz,        0.008, matCarbon)); // pull rod
-      grp.add(rod(s*0.52, -0.10, rz,  s*0.10, -0.06, rz+0.02,  0.008, matCarbon)); // toe link
-    }
-    // Anti-roll bars
-    grp.add(mesh(cyl(0.009, 0.009, 1.14, 8), matCarbon, 0, 0.14, fz, 0, 0, Math.PI / 2));
-    grp.add(mesh(cyl(0.009, 0.009, 1.10, 8), matCarbon, 0, 0.14, rz, 0, 0, Math.PI / 2));
-  }
-
-  /* ── WHEELS ───────────────────────────────────────────────── */
-  const wR = 0.300, wW = 0.290;
-  const wPos = {
-    wFL: [-0.68, -0.04, -1.25],
-    wFR: [ 0.68, -0.04, -1.25],
-    wRL: [-0.66, -0.04,  1.35],
-    wRR: [ 0.66, -0.04,  1.35],
+  const add = (name, geo, mat, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0) => {
+    const m = mesh(geo, mat, x, y, z, rx, ry, rz);
+    if (name) m.name = name;
+    body.add(m);
+    return m;
   };
-  Object.entries(wPos).forEach(([n, [x, y, z]]) => {
-    const w = wheel(wR, wW, matHub, matTyre, n);
-    w.name = n; w.position.set(x, y, z); grp.add(w);
+  const bar = (ax, ay, az, bx, by, bz, r, mat = matPlate) => body.add(rod(ax, ay, az, bx, by, bz, r, mat));
+
+  /* ── FLOOR + DIFFUSER ──────────────────────────────────────── */
+  const fl = { hb: 0.035, ht: 0.060, e: 8 };
+  add('body_floor', loft([
+    { d: D(0.35), a: 0.10, ...fl }, { d: D(0.85), a: 0.26, ...fl }, { d: D(1.15), a: 0.72 * kw, ...fl },
+    { d: D(2.50), a: 0.74 * kw, ...fl }, { d: D(2.80), a: 0.60 * kw, ...fl }, { d: L, a: 0.48 * kw, ...fl },
+  ], { ring: 24, step: 0.08 }), matCarbon);
+  add('', loft([
+    { d: L - 0.02, a: 0.47 * kw, hb: 0.040, ht: 0.065, e: 8 },
+    { d: L + 0.25, a: 0.47 * kw, hb: 0.100, ht: 0.125, e: 8 },
+    { d: L + 0.52, a: 0.47 * kw, hb: 0.170, ht: 0.195, e: 8 },
+  ], { ring: 20, step: 0.1 }), matCarbon);
+  for (const x of [-0.34, -0.16, 0.16, 0.34]) {
+    add('', profilePlate([[L, 0.035], [L + 0.52, 0.035], [L + 0.52, 0.175]], 0.010), matCarbon, x * kw);
+  }
+
+  /* ── TUB: nose → chassis → engine cover → gearbox, one skin ── */
+  add('body_tub', loft([
+    { d: -n - 0.03,  a: 0.020 * kw, hb: 0.195, ht: 0.225, e: 2.0 },
+    { d: -n,         a: 0.055 * kw, hb: 0.170, ht: 0.250, e: 2.2 },
+    { d: -n * 0.82,  a: 0.100 * kw, hb: 0.155, ht: 0.310, e: 2.4 },
+    { d: -n * 0.45,  a: 0.160 * kw, hb: 0.170, ht: 0.410, e: 2.7 },
+    { d: 0,          a: 0.215 * kw, hb: 0.200, ht: 0.520, e: 3.0 },
+    { d: D(0.45),    a: 0.260 * kw, hb: 0.140, ht: 0.600, e: 3.2 },
+    { d: D(0.95),    a: 0.300 * kw, hb: 0.080, ht: 0.640, e: 3.2 },
+    { d: D(1.35),    a: 0.330 * kw, hb: 0.060, ht: 0.645, e: 3.2 },
+    { d: D(1.75),    a: 0.330 * kw, hb: 0.060, ht: 0.660, e: 3.0 },
+    { d: D(2.15),    a: 0.270 * kw, hb: 0.070, ht: 0.620, e: 2.6 },
+    { d: D(2.65),    a: 0.190 * kw, hb: 0.090, ht: 0.500, e: 2.4 },
+    { d: L,          a: 0.130 * kw, hb: 0.120, ht: 0.400, e: 2.4 },
+    { d: L + 0.36,   a: 0.075 * kw, hb: 0.170, ht: 0.310, e: 2.2 },
+  ], { ring: 40, step: 0.04, paint: ({ d, x, fr }) =>
+        fr < 0.20 ? cCarbon
+      : d < -n * 0.70 ? cAccent
+      : (Math.abs(x) < 0.045 && d < D(0.90)) ? cAccent
+      : cBody }), matPaint);
+
+  /* ── COCKPIT opening, headrest, driver ─────────────────────── */
+  add('', loft([
+    { d: D(1.00), a: 0.140 * kw, hb: 0.55, ht: 0.642, e: 3 },
+    { d: D(1.20), a: 0.210 * kw, hb: 0.55, ht: 0.648, e: 3 },
+    { d: D(1.55), a: 0.215 * kw, hb: 0.55, ht: 0.655, e: 3 },
+    { d: D(1.70), a: 0.180 * kw, hb: 0.55, ht: 0.662, e: 3 },
+  ], { ring: 24 }), matDark);
+  add('', loft([
+    { d: D(1.56), a: 0.190 * kw, hb: 0.60, ht: 0.74, e: 2.6 },
+    { d: D(1.72), a: 0.140 * kw, hb: 0.60, ht: 0.80, e: 2.6 },
+  ], { ring: 20 }), matDark);
+  add('', sph(0.135, 24, 18), new THREE.MeshPhysicalMaterial({ color: sp.helmet, ...paintOpts }), 0, 0.80, D(1.40));
+  add('', new THREE.SphereGeometry(0.141, 24, 14, Math.PI + 0.45, 2.24, 0.95, 0.70), matDark, 0, 0.80, D(1.40));
+
+  /* ── HALO — ring around the cockpit + centre pillar ────────── */
+  const hp = (x, y, d) => new THREE.Vector3(x * kw, y, D(d));
+  const halo = add('halo', new THREE.TubeGeometry(new THREE.CatmullRomCurve3([
+    hp(-0.30, 0.70, 1.74), hp(-0.31, 0.79, 1.50), hp(-0.27, 0.83, 1.15), hp(-0.15, 0.84, 0.90),
+    hp(0, 0.835, 0.80),
+    hp(0.15, 0.84, 0.90), hp(0.27, 0.83, 1.15), hp(0.31, 0.79, 1.50), hp(0.30, 0.70, 1.74),
+  ]), 60, 0.028, 12, false), matHalo);
+  halo.castShadow = true;
+  bar(0, 0.835, D(0.80), 0, 0.60, D(0.62), 0.024, matHalo);
+  for (const s of [-1, 1]) bar(s * 0.30 * kw, 0.70, D(1.74), s * 0.29 * kw, 0.63, D(1.86), 0.028, matHalo);
+
+  /* ── AIRBOX / ROLL HOOP + engine-cover spine ───────────────── */
+  const aH = sp.airH;
+  add('body_airbox', loft([
+    { d: D(1.70), a: 0.105, hb: 0.62, ht: aH,        e: 2.4 },
+    { d: D(1.95), a: 0.125, hb: 0.58, ht: aH - 0.01, e: 2.4 },
+    { d: D(2.45), a: 0.090, hb: 0.50, ht: aH - 0.17, e: 2.4 },
+    { d: D(2.95), a: 0.045, hb: 0.40, ht: aH - 0.37, e: 2.2 },
+    { d: L + 0.30, a: 0.012, hb: 0.30, ht: aH - 0.55, e: 2.0 },
+  ], { ring: 28, paint: ({ fr }) => (fr > 0.72 ? cAccent : cBody) }), matPaint);
+  add('', loft([
+    { d: D(1.685), a: 0.075, hb: 0.70, ht: aH - 0.035, e: 2.4 },
+    { d: D(1.710), a: 0.075, hb: 0.70, ht: aH - 0.035, e: 2.4 },
+  ], { ring: 20 }), matDark);
+  add('', box(0.05, 0.045, 0.16), matDark, 0, aH + 0.018, D(1.92));          // T-cam
+  if (sp.fin) {
+    add('', profilePlate([[D(2.25), aH - 0.13], [L + 0.22, aH - 0.06], [L + 0.30, 0.42], [D(2.70), 0.56]], 0.012), matBody);
+  }
+
+  /* ── SIDEPODS — undercut inlet, coke-bottle tail ───────────── */
+  const pA = sp.podA, pH = sp.podH;
+  for (const s of [-1, 1]) {
+    const X = v => s * v * kw;
+    add(`body_pod_${s < 0 ? 'L' : 'R'}`, loft([
+      { d: D(1.22), xc: X(0.50), a: pA * 0.86, hb: 0.22, ht: pH - 0.03, e: 3.6 },
+      { d: D(1.30), xc: X(0.51), a: pA * 0.95, hb: 0.18, ht: pH,        e: 3.6 },
+      { d: D(1.65), xc: X(0.53), a: pA,        hb: 0.10, ht: pH,        e: 3.4 },
+      { d: D(2.10), xc: X(0.50), a: pA,        hb: 0.07, ht: pH - 0.07, e: 3.0 },
+      { d: D(2.60), xc: X(0.40), a: pA * 0.82, hb: 0.07, ht: pH - 0.19, e: 2.6 },
+      { d: D(2.95), xc: X(0.29), a: pA * 0.55, hb: 0.09, ht: pH - 0.29, e: 2.4 },
+      { d: D(3.22), xc: X(0.20), a: pA * 0.28, hb: 0.12, ht: pH - 0.35, e: 2.2 },
+    ], { ring: 32, paint: ({ fr }) => (fr < 0.22 ? cCarbon : cBody) }), matPaint);
+    add('', loft([
+      { d: D(1.205), xc: X(0.50), a: pA * 0.68, hb: 0.27, ht: pH - 0.07, e: 3.6 },
+      { d: D(1.235), xc: X(0.50), a: pA * 0.68, hb: 0.27, ht: pH - 0.07, e: 3.6 },
+    ], { ring: 20 }), matDark);
+    // Turning vane ahead of the pod
+    add('', profilePlate([[D(0.72), 0.07], [D(1.12), 0.07], [D(1.16), 0.36], [D(0.80), 0.30]], 0.012), matPlate, X(0.42));
+    // Mirror on a stalk
+    bar(X(0.30), 0.63, D(0.98), X(0.43), 0.70, D(0.98), 0.010);
+    add('', rBox(0.13, 0.065, 0.045, 0.02), matBody, X(0.47), 0.71, D(0.98));
+    add('', box(0.11, 0.050, 0.004), matDark, X(0.47), 0.71, D(0.98) + 0.024);
+  }
+
+  /* ── FRONT WING ────────────────────────────────────────────── */
+  const fd = (sp.fwZ - sp.zf) / S;
+  add('', wingGeo(sp.fwSpan, 0.30, 0.045), matBody, 0, 0.085, fd, -0.06);
+  const flapSpan = sp.fwSpan / 2 - 0.16;
+  for (const s of [-1, 1]) {
+    const fx = s * (0.16 + flapSpan / 2);
+    add('', wingGeo(flapSpan, 0.17, 0.030), matAccent, fx, 0.135, fd + 0.17, -0.30);
+    if (sp.fwFlaps > 1) add('', wingGeo(flapSpan, 0.13, 0.024), matBody, fx, 0.185, fd + 0.28, -0.46);
+    add('', profilePlate([[fd - 0.17, 0.05], [fd + 0.36, 0.05], [fd + 0.38, 0.27], [fd + 0.10, 0.25], [fd - 0.17, 0.12]], 0.012),
+        matPlate, s * sp.fwSpan / 2);
+    add('', profilePlate([[fd - 0.08, 0.09], [fd + 0.10, 0.09], [fd + 0.15, 0.18], [fd - 0.01, 0.18]], 0.012), matPlate, s * 0.075);
+  }
+
+  /* ── REAR WING ─────────────────────────────────────────────── */
+  const rd = (sp.rwZ - sp.zf) / S, rH = sp.rwH;
+  add('', wingGeo(sp.rwSpan, 0.34, 0.060), matBody, 0, rH, rd - 0.02, -0.20);
+  add('', wingGeo(sp.rwSpan, 0.19, 0.035), matAccent, 0, rH + 0.105, rd + 0.19, -0.55);
+  add('', wingGeo(sp.rwSpan, 0.16, 0.030), matPlate, 0, 0.40, rd + 0.14, -0.25);
+  for (const s of [-1, 1]) {
+    add('', profilePlate([[rd - 0.24, rH + 0.10], [rd + 0.30, rH + 0.16], [rd + 0.33, 0.34], [rd + 0.10, 0.31], [rd - 0.06, 0.56], [rd - 0.24, rH - 0.12]], 0.014),
+        matPlate, s * sp.rwSpan / 2);
+    add('', profilePlate([[rd - 0.10, rH - 0.01], [rd + 0.08, rH - 0.01], [rd - 0.02, 0.31], [rd - 0.20, 0.31]], 0.014), matPlate, s * 0.07);
+  }
+  const lamp = add('', box(0.06, 0.09, 0.03), makeMat(0x330000, 0.4, 0.1, 0xff1020, 1.2), 0, 0.36, L + 0.375);
+  lamp.castShadow = false;
+  add('', cyl(0.040, 0.046, 0.14, 16), matDark, 0, 0.245, L + 0.37, Math.PI / 2);   // exhaust
+
+  /* ── SUSPENSION ────────────────────────────────────────────── */
+  const hc = sp.wR / S;                                     // wheel-centre height
+  const xf = (sp.fx - sp.wW / 2) / S - 0.01, xr = (sp.rx - sp.wW / 2) / S - 0.01;
+  for (const s of [-1, 1]) {
+    const X = v => s * v;
+    bar(X(xf), hc + 0.11, 0,     X(0.200 * kw), 0.47, -0.24, 0.013);       // front upper wishbone
+    bar(X(xf), hc + 0.11, 0,     X(0.215 * kw), 0.49,  0.28, 0.013);
+    bar(X(xf), hc - 0.14, 0,     X(0.170 * kw), 0.215, -0.24, 0.013);      // front lower wishbone
+    bar(X(xf), hc - 0.14, 0,     X(0.200 * kw), 0.17,  0.30, 0.013);
+    bar(X(xf - 0.02), hc - 0.12, 0, X(0.20 * kw), 0.50, 0.06, 0.010);      // pushrod
+    bar(X(xf), hc + 0.02, -0.09, X(0.20 * kw), 0.40, -0.13, 0.009);        // track rod
+    bar(X(xr), hc + 0.11, L,     X(0.13), 0.38, L - 0.32, 0.013);          // rear upper wishbone
+    bar(X(xr), hc + 0.11, L,     X(0.10), 0.34, L + 0.20, 0.013);
+    bar(X(xr), hc - 0.14, L,     X(0.13), 0.16, L - 0.34, 0.013);          // rear lower wishbone
+    bar(X(xr), hc - 0.14, L,     X(0.10), 0.19, L + 0.22, 0.013);
+    bar(X(xr - 0.02), hc + 0.10, L, X(0.14), 0.16, L - 0.10, 0.010);       // pullrod
+    bar(X(xr), hc, L,            X(0.10), hc - 0.04, L, 0.022);            // driveshaft
+  }
+
+  /* ── WHEELS (sim contract, outside the scaled body frame) ──── */
+  const wPos = formulaWheelPos(sp);
+  Object.entries(wPos).forEach(([name, [x, y, z]]) => {
+    const w = formulaWheel(sp.wR, sp.wW, sp.tyreMark, name);
+    w.name = name; w.position.set(x, y, z); grp.add(w);
   });
 
-  buildLivery(grp, color, 'F3');
-  const measure = measureFromWheels(wPos, wR, wW);
-  measure.anchors = proceduralAnchors('F3');
+  const measure = measureFromWheels(wPos, sp.wR, sp.wW);
+  measure.anchors = proceduralAnchors(type);
   grp.userData.measure = measure;
+  grp.userData.spec    = { ...sp, scale: S };
   grp.userData.baseY   = TRACK.SURFACE_Y - measure.groundContactY;
   grp.position.y       = grp.userData.baseY;
   return grp;

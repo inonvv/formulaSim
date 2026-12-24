@@ -29,6 +29,7 @@ vi.mock('three', () => {
     this.name = '';
     this.children = [];
     this.position = new Vec3();
+    this.scale = new Vec3(1, 1, 1);
     this.rotation = new Euler();
     this.castShadow = false;
     this.userData = {};
@@ -85,7 +86,7 @@ vi.mock('three', () => {
     this.scale   = function () { return this; };
   }
   function CatmullRomCurve3(points) { this.points = points || []; }
-  function TubeGeometry(curve, tubeSeg, radius, radSeg, closed) {}
+  function TubeGeometry(curve, tubeSeg, radius, radSeg, closed) { this.curve = curve; this.type = 'TubeGeometry'; }
 
   function BufferGeometry() {
     this.attributes = {};
@@ -883,6 +884,83 @@ describe('F2/F3 restored builders (P1)', () => {
       const names = new Set();
       car.traverse(o => { if (o.name) names.add(o.name); });
       ['wFL','wFR','wRL','wRR'].forEach(n => expect(names.has(`brake_cal_${n}`)).toBe(true));
+    }
+  });
+});
+
+/* ── F2/F3 realistic lofted bodies ───────────────────────────────── */
+describe('F2/F3 realistic proportions (lofted bodies)', () => {
+  beforeEach(() => { _loaderManifestResult = null; });
+  const named = (car) => { const m = {}; car.traverse(o => { if (o.name) m[o.name] = o; }); return m; };
+
+  it('the body sits on the ground, not at wheel-centre height', async () => {
+    const { buildCar } = await import('../cars.js');
+    for (const t of ['F2', 'F3']) {
+      const m = (await buildCar(t)).userData.measure;
+      const floorH = m.anchors.floor.y - m.groundContactY;
+      expect(floorH).toBeGreaterThan(0.02);
+      expect(floorH).toBeLessThan(0.09);
+    }
+  });
+
+  it('real stance: halo 0.70–0.85 above ground and under 2.6 wheel radii; wing below 0.95', async () => {
+    const { buildCar } = await import('../cars.js');
+    for (const t of ['F2', 'F3']) {
+      const m = (await buildCar(t)).userData.measure;
+      const h = k => m.anchors[k].y - m.groundContactY;
+      expect(h('halo')).toBeGreaterThan(0.70);
+      expect(h('halo')).toBeLessThan(0.85);
+      expect(h('halo')).toBeLessThan(2.6 * m.wheelRadius);
+      expect(h('cockpit')).toBeLessThan(h('halo'));
+      expect(h('rearWing')).toBeLessThan(0.95);
+      expect(h('noseTip')).toBeLessThan(0.30);
+    }
+  });
+
+  it('bodywork is lofted surfaces with painted livery, not stacked slabs', async () => {
+    const { buildCar } = await import('../cars.js');
+    for (const t of ['F2', 'F3']) {
+      const car = await buildCar(t);
+      const n = named(car);
+      for (const k of ['body_tub', 'body_pod_L', 'body_pod_R', 'body_airbox', 'body_floor']) {
+        expect(n[k], `${t} ${k}`).toBeDefined();
+        expect(n[k].geometry.attributes.position.array.length).toBeGreaterThan(300);
+      }
+      expect(n.body_tub.geometry.attributes.color).toBeDefined();
+      let slabs = 0;
+      car.traverse(o => { if (o.geometry?.type === 'BoxGeometry' && o.geometry.parameters.depth > 1.0) slabs++; });
+      expect(slabs).toBe(0);
+    }
+  });
+
+  it('lofted surfaces contain only finite coordinates', async () => {
+    const { buildCar } = await import('../cars.js');
+    for (const t of ['F2', 'F3']) {
+      (await buildCar(t)).traverse(o => {
+        const a = o.geometry?.attributes?.position?.array;
+        if (a) expect(Array.from(a).every(Number.isFinite), `${t} ${o.name}`).toBe(true);
+      });
+    }
+  });
+
+  it('halo is a ring around the cockpit (spans both sides), not a centreline hoop', async () => {
+    const { buildCar } = await import('../cars.js');
+    for (const t of ['F2', 'F3']) {
+      const halo = named(await buildCar(t)).halo;
+      expect(halo).toBeDefined();
+      const xs = halo.geometry.curve.points.map(p => p.x);
+      expect(Math.min(...xs)).toBeLessThan(-0.2);
+      expect(Math.max(...xs)).toBeGreaterThan(0.2);
+    }
+  });
+
+  it('rear wing fits between the rear tyres; front wing no wider than the car', async () => {
+    const { buildCar } = await import('../cars.js');
+    for (const t of ['F2', 'F3']) {
+      const car = await buildCar(t);
+      const m = car.userData.measure;
+      expect(car.userData.spec.rwSpan * car.userData.spec.scale).toBeLessThan(2 * m.rearAxleX - m.wheelWidth);
+      expect(car.userData.spec.fwSpan * car.userData.spec.scale).toBeLessThan(m.trackWidth + m.wheelWidth);
     }
   });
 });
