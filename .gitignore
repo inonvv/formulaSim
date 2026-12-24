@@ -10,3 +10,6 @@ images/
 test-output.txt
 scripts/_shots/
 coverage/
+
+# graft's local graph cache — regenerable, not committed (run `graft build`).
+/graft/
