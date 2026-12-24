@@ -109,17 +109,24 @@ export function defaultSetup(type) {
   return { wing: 0.5, rideHeightMm: getVehicleParams(type).ride.nominal, drs: false, yawDeg: 0 };
 }
 
-/** Clamp a user setup into the car's legal ranges (never throws on junk). */
+/**
+ * Clamp a user setup into the car's legal ranges (never throws on junk).
+ * Running conditions ride along when present: `head` / `cross` = wind in the
+ * car's frame [m/s, wind.js] and `tireGrip` = per-wheel grip (tire-life.js).
+ */
 export function normalizeSetup(type, setup = {}) {
   const p = getVehicleParams(type);
   const d = defaultSetup(type);
   const num = (v, f) => (Number.isFinite(v) ? v : f);
-  return {
+  const out = {
     wing:         clamp(num(setup.wing, d.wing), 0, 1),
     rideHeightMm: clamp(num(setup.rideHeightMm, d.rideHeightMm), p.ride.min, p.ride.max),
     drs:          !!setup.drs && p.hasDRS,
     yawDeg:       clamp(num(setup.yawDeg, 0), -12, 12),
   };
+  if (setup.head || setup.cross) { out.head = num(setup.head, 0); out.cross = num(setup.cross, 0); }
+  if (setup.tireGrip) out.tireGrip = setup.tireGrip;
+  return out;
 }
 
 /** Wing level 0..1 → load multiplier 0.65..1.35 (1.0 at the 0.5 reference). */
@@ -150,23 +157,26 @@ export function rideEffect(type, hMm) {
  *   gains are the per-component multipliers vs the reference setup — the
  *   visual layers (CFD paint, streamlines) scale their suction by these.
  */
-export function aeroCoeffs(type, setup, dynRideMm) {
+export function aeroCoeffs(type, setup, dynRideMm, windYawDeg = 0) {
   const p = getVehicleParams(type);
   const a = p.aero;
   const s = normalizeSetup(type, setup);
   const ws = wingScale(s.wing);
-  const yaw = Math.abs(s.yawDeg);
+  const yawSigned = clamp(s.yawDeg + windYawDeg, -45, 45);
+  const yaw = Math.abs(yawSigned);
 
   const gFront = ws;
   const gRear  = ws * (s.drs ? p.drs.rearCl : 1);
   const gFloor = rideEffect(type, Number.isFinite(dynRideMm) ? dynRideMm : s.rideHeightMm);
 
   // Yawed flow starves the floor edges and the wings' outboard tips.
-  const yawLoss = clamp(1 - a.yawClLoss * yaw, 0.6, 1);
+  // The rear wing also falls into the wake of the front tyres and the body,
+  // so it loses more than the front: the aero balance moves forward.
+  const yawLoss = (k) => clamp(1 - k * a.yawClLoss * yaw, 0.6, 1);
 
-  const front = a.frontClA * gFront * yawLoss;
-  const rear  = a.rearClA  * gRear  * yawLoss;
-  const floor = a.floorClA * gFloor * yawLoss;
+  const front = a.frontClA * gFront * yawLoss(0.8);
+  const rear  = a.rearClA  * gRear  * yawLoss(1.2);
+  const floor = a.floorClA * gFloor * yawLoss(1);
   const body  = a.bodyClA;
   const ClA   = front + rear + floor + body;
 
@@ -178,7 +188,7 @@ export function aeroCoeffs(type, setup, dynRideMm) {
   const wingCd = a.wingCdA * (0.35 * ws * ws + 0.65 * ws * ws * (s.drs ? p.drs.rearCd : 1));
   const CdA = (a.bodyCdA + a.wheelCdA + wingCd + a.floorCdA * gFloor) * (1 + a.yawCdGain * yaw);
 
-  const CyA = a.cySlope * (s.yawDeg * Math.PI / 180);   // signed side-force area
+  const CyA = a.cySlope * (clamp(yawSigned, -25, 25) * Math.PI / 180);   // signed side-force area (stalls past 25 deg)
 
   return {
     ClA, CdA, CyA, balance,
@@ -191,29 +201,39 @@ export function aeroCoeffs(type, setup, dynRideMm) {
  * Aero forces at speed, with the ride height solved for self-consistently:
  * downforce compresses the springs, the lower floor makes more downforce,
  * which compresses the springs further (3 fixed-point passes converge).
- * @param {number} v — m/s
+ * With wind (setup.head / setup.cross) the car meets a different air speed
+ * and a yawed flow. Wings answer to the air along the car, drag and side
+ * force to the whole stream.
+ * @param {number} v — road speed, m/s
  */
 export function solveAero(type, setup, v) {
   const p = getVehicleParams(type);
   const s = normalizeSetup(type, setup);
-  const q = 0.5 * RHO_AIR * v * v;
+  const head = s.head || 0, cross = s.cross || 0;
+  const windy = head !== 0 || cross !== 0;
+  const u = v + head;                                   // air speed along the car
+  const vAir = windy ? Math.hypot(u, cross) : v;
+  const q  = 0.5 * RHO_AIR * vAir * vAir;
+  const qn = windy ? 0.5 * RHO_AIR * Math.max(u, 0) ** 2 : q;
+  const along = windy && vAir > 0 ? u / vAir : 1;       // < 0: the wind pushes the car
+  const windYaw = windy ? Math.atan2(cross, Math.max(u, 1e-6)) * 180 / Math.PI : 0;
 
   let ride = s.rideHeightMm;
-  let c = aeroCoeffs(type, s, ride);
+  let c = aeroCoeffs(type, s, ride, windYaw);
   let heaveMm = 0, heaveFront = 0, heaveRear = 0;
   for (let i = 0; i < 4; i++) {
-    const df = q * c.ClA;
+    const df = qn * c.ClA;
     heaveFront = (df * c.balance)       / (2 * p.wheelRate.front) * 1000;
     heaveRear  = (df * (1 - c.balance)) / (2 * p.wheelRate.rear)  * 1000;
     heaveMm = 0.5 * (heaveFront + heaveRear);
     // Damped update — the stall branch of rideEffect is non-monotonic.
     ride = lerp(ride, Math.max(p.ride.floorMm, s.rideHeightMm - heaveMm), 0.6);
-    c = aeroCoeffs(type, s, ride);
+    c = aeroCoeffs(type, s, ride, windYaw);
   }
   const bottoming = s.rideHeightMm - heaveMm <= p.ride.floorMm + 0.01;
 
-  const downforce = q * c.ClA;
-  const drag      = q * c.CdA;
+  const downforce = qn * c.ClA;
+  const drag      = q * c.CdA * along;
   return {
     q, v, ClA: c.ClA, CdA: c.CdA, balance: c.balance, gains: c.gains, parts: c.parts,
     downforce, drag, sideForce: q * c.CyA,
@@ -289,9 +309,9 @@ export function tireMu(type, fz, wet = false) {
 }
 
 /** Total horizontal force the four tyres can make at these loads [N]. */
-export function gripCapacity(type, loads, wet = false) {
+export function gripCapacity(type, loads, wet = false, grips = null) {
   let f = 0;
-  for (const k of ['FL', 'FR', 'RL', 'RR']) f += tireMu(type, loads[k], wet) * loads[k];
+  for (const k of ['FL', 'FR', 'RL', 'RR']) f += tireMu(type, loads[k], wet) * loads[k] * (grips?.[k] ?? 1);
   return f;
 }
 
@@ -300,9 +320,12 @@ export function maxLateralAccel(type, setup, v, wet = false) {
   const p = getVehicleParams(type);
   const aero = solveAero(type, setup, v);
   // Two passes: grip → ay → lateral transfer → (slightly lower) grip.
-  let ay = gripCapacity(type, wheelLoads(type, aero, 0, 0), wet) / p.mass;
-  ay = gripCapacity(type, wheelLoads(type, aero, 0, ay), wet) / p.mass;
-  return ay * aquaplaneFactor(v, wet);
+  let ay = gripCapacity(type, wheelLoads(type, aero, 0, 0), wet, setup.tireGrip) / p.mass;
+  ay = gripCapacity(type, wheelLoads(type, aero, 0, ay), wet, setup.tireGrip) / p.mass;
+  // The tyres must also hold the car against a crosswind. Taken as a loss in
+  // both turn directions, so a corner speed is safe whichever way it bends.
+  const push = setup.cross ? Math.abs(aero.sideForce) / p.mass : 0;
+  return Math.max(0.5, ay * aquaplaneFactor(v, wet) - push);
 }
 
 /**
@@ -328,25 +351,36 @@ export function cornerSpeedLimit(type, setup, kappa, wet = false, vCeil = 110) {
  * Drive: min(power-limited, rear-tyre traction) − drag.
  * Brake: all four tyres at their grip limit + drag (why an F1 car pulls
  * 5 g from top speed and far less at low speed).
+ * gripShare: part of the tyre grip left over by cornering (1 = all of it).
  */
-export function longAccel(type, setup, v, throttle, brake, wet = false) {
+export function longAccel(type, setup, v, throttle, brake, wet = false, gripShare = 1) {
   const p = getVehicleParams(type);
   const aero = solveAero(type, setup, v);
   const loads = wheelLoads(type, aero, 0, 0);
   const dragA = aero.drag / p.mass;
   if (brake > 0) {
-    return -(brake * gripCapacity(type, loads, wet) * aquaplaneFactor(v, wet) / p.mass) - dragA;
+    return -(brake * gripShare * gripCapacity(type, loads, wet, setup.tireGrip) * aquaplaneFactor(v, wet) / p.mass) - dragA;
   }
   const power    = p.powerKW * 1000 * p.driveEff * throttle;
   const fPower   = power / Math.max(v, 4);
-  const fTraction = (tireMu(type, loads.RL, wet) * loads.RL + tireMu(type, loads.RR, wet) * loads.RR)
-    * aquaplaneFactor(v, wet);
+  const tg = setup.tireGrip;
+  const fTraction = (tireMu(type, loads.RL, wet) * loads.RL * (tg?.RL ?? 1)
+    + tireMu(type, loads.RR, wet) * loads.RR * (tg?.RR ?? 1)) * aquaplaneFactor(v, wet) * gripShare;
   return Math.min(fPower, fTraction * (throttle > 0 ? 1 : 0)) / p.mass - dragA;
 }
 
 /** Drag-limited top speed [m/s] for a setup: P·η = ½ρ·CdA·v³. */
 export function topSpeed(type, setup) {
   const p = getVehicleParams(type);
+  if (setup.head || setup.cross) {
+    // Wind: drag no longer scales with v², so find P·η = drag(v)·v directly.
+    let lo = 0, hi = 200;
+    for (let i = 0; i < 24; i++) {
+      const mid = 0.5 * (lo + hi);
+      if (solveAero(type, setup, mid).drag * mid < p.powerKW * 1000 * p.driveEff) lo = mid; else hi = mid;
+    }
+    return lo;
+  }
   let v = 80;
   for (let i = 0; i < 6; i++) {
     const CdA = solveAero(type, setup, v).CdA;
@@ -360,7 +394,7 @@ export function topSpeed(type, setup) {
  * (friction-circle usage, 1 = at the limit). Lateral force is shared in
  * proportion to load; drive goes to the rear axle, braking by brake bias.
  */
-export function tireUsage(type, loads, ax, ay, wet = false) {
+export function tireUsage(type, loads, ax, ay, wet = false, grips = null) {
   const p = getVehicleParams(type);
   const total = loads.FL + loads.FR + loads.RL + loads.RR || 1;
   const fxTotal = p.mass * ax;
@@ -373,7 +407,7 @@ export function tireUsage(type, loads, ax, ay, wet = false) {
     const axleShare = fxTotal >= 0 ? (isFront ? 0 : 1) : (isFront ? p.brakeBias : 1 - p.brakeBias);
     const fx = axleLoad > 0 ? fxTotal * axleShare * (fz / axleLoad) : 0;
     const fy = fyTotal * (fz / total);
-    const cap = tireMu(type, fz, wet) * fz;
+    const cap = tireMu(type, fz, wet) * fz * (grips?.[k] ?? 1);
     out[k] = cap > 1 ? Math.hypot(fx, fy) / cap : 0;
   }
   return out;
@@ -401,6 +435,9 @@ export function createVehicleState() {
  *   grade     — optional road gradient dh/ds (+ = uphill)
  *   forcedV   — optional m/s: impose the speed (observer mode) instead of
  *               integrating the driver model
+ *   pedals    — optional {throttle, brake} 0..1: the USER drives; targetV and
+ *               capV are ignored. powerFactor (0..1) scales the engine and
+ *               extraDecel [m/s²] adds grass or slide drag.
  */
 export function stepVehicle(vs, inp) {
   const { type, setup, dt, wet = false } = inp;
@@ -429,6 +466,20 @@ export function stepVehicle(vs, inp) {
     vs.ax = dt > 0 ? (vs.v - vPrev) / dt : 0;
     throttle = vs.ax > 0.3 ? clamp(hold + vs.ax / 12, 0, 1) : (vs.ax < -0.5 ? 0 : hold);
     brake    = vs.ax < -0.5 ? clamp(-vs.ax / 25, 0, 1) : 0;
+  } else if (inp.pedals) {
+    throttle = clamp(inp.pedals.throttle, 0, 1);
+    brake    = clamp(inp.pedals.brake, 0, 1);
+    if (dt > 0) {
+      const u = Math.min(1, vs.v * vs.v * Math.abs(inp.kappa || 0) / maxLateralAccel(type, setup, vs.v, wet));
+      const share = Math.max(0.25, Math.sqrt(1 - u * u));   // a sliding tyre still brakes a little
+      const a = longAccel(type, setup, vs.v, throttle * (inp.powerFactor ?? 1), brake, wet, share) - G * grade;
+      // Rolling resistance, plus engine braking off the throttle.
+      const drag = 0.15 + (throttle < 0.02 ? 1.2 : 0) + (inp.extraDecel || 0);
+      vs.v = Math.max(0, Math.max(0, vs.v + a * dt) - drag * dt);
+      vs.ax = (vs.v - vPrev) / dt;
+    } else {
+      vs.ax = 0;
+    }
   } else if (dt > 0) {
     const a = longAccel(type, setup, vs.v, throttle, brake, wet) - G * grade;
     let vNew = vs.v + a * dt;
@@ -454,7 +505,7 @@ export function stepVehicle(vs, inp) {
 
   vs.aero  = aero;
   vs.loads = wheelLoads(type, aero, vs.ax, vs.ay);
-  vs.usage = tireUsage(type, vs.loads, vs.ax, vs.ay, wet);
+  vs.usage = tireUsage(type, vs.loads, vs.ax, vs.ay, wet, setup.tireGrip);
   vs.aquaplaning = aquaplaneFactor(vs.v, wet) < 0.97;
 
   // Chassis attitude from the same forces. Pitch: + = nose UP (squat).

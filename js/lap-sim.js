@@ -10,6 +10,7 @@
  * The lap is periodic, so the passes run twice around to converge the
  * start/finish speed. Gradient adds −g·grade to the longitudinal balance.
  */
+import { BUCKETS, headingBucket, relativeWind } from './wind.js';
 import {
   G, cornerSpeedLimit, longAccel, maxLateralAccel, topSpeed,
 } from './vehicle-model.js';
@@ -20,11 +21,19 @@ const V_MIN = 8;   // m/s floor — keeps Σds/v finite through a hairpin apex
  * @returns {{v:Float64Array, vLim:Float64Array, step:number, length:number,
  *            lapTime:number, vMax:number, vMin:number, vAt:(s:number)=>number}}
  */
-export function solveLap(circuit, type, setup, wet = false) {
+export function solveLap(circuit, type, setup, wet = false, wind = null) {
   const N = circuit.count;
   const ds = circuit.step;
-  const vTop = topSpeed(type, setup);
-  const vCeil = Math.min(110, vTop);
+  // Wind: the lap is cut into heading sectors, each with its own air speed
+  // and yaw. Without wind there is one sector and nothing else changes.
+  const windy = wind?.speedKmh > 0;
+  const sector = new Uint8Array(N);
+  if (windy) for (let i = 0; i < N; i++) sector[i] = headingBucket(circuit.bearingAt(i * ds));
+  const setups = windy
+    ? Array.from({ length: BUCKETS }, (_, b) => ({ ...setup, ...relativeWind(wind, b * 2 * Math.PI / BUCKETS) }))
+    : [setup];
+  const vCeil = setups.map(s => Math.min(110, topSpeed(type, s)));
+  const SECT = 1e6;   // memo-key stride between sectors
 
   // 1 — corner limits (memoised on bucketed |κ|: thousands of points share
   //     a few hundred distinct radii).
@@ -33,11 +42,11 @@ export function solveLap(circuit, type, setup, wet = false) {
   const grade = new Float64Array(N);
   for (let i = 0; i < N; i++) {
     const k = Math.abs(circuit.kappa[i]);
-    const key = Math.round(k * 4000);
-    let vl = memo.get(key);
+    const key = Math.round(k * 4000), b = sector[i];
+    let vl = memo.get(key + b * SECT);
     if (vl === undefined) {
-      vl = key === 0 ? vCeil : Math.min(vCeil, cornerSpeedLimit(type, setup, key / 4000, wet));
-      memo.set(key, vl);
+      vl = key === 0 ? vCeil[b] : Math.min(vCeil[b], cornerSpeedLimit(type, setups[b], key / 4000, wet));
+      memo.set(key + b * SECT, vl);
     }
     vLim[i] = Math.max(V_MIN, vl);
     grade[i] = circuit.gradeAt(i * ds);
@@ -45,27 +54,27 @@ export function solveLap(circuit, type, setup, wet = false) {
 
   // Friction-circle share left for longitudinal force at speed v on κ.
   const ayMemo = new Map();
-  const ayMax = (v) => {
+  const ayMax = (v, b) => {
     const key = Math.round(v);
-    let a = ayMemo.get(key);
-    if (a === undefined) { a = maxLateralAccel(type, setup, key, wet); ayMemo.set(key, a); }
+    let a = ayMemo.get(key + b * SECT);
+    if (a === undefined) { a = maxLateralAccel(type, setups[b], key, wet); ayMemo.set(key + b * SECT, a); }
     return a;
   };
-  const longShare = (v, kappa) => {
-    const u = Math.min(1, (v * v * Math.abs(kappa)) / Math.max(ayMax(v), 1e-6));
+  const longShare = (v, i) => {
+    const u = Math.min(1, (v * v * Math.abs(circuit.kappa[i])) / Math.max(ayMax(v, sector[i]), 1e-6));
     return Math.sqrt(Math.max(0, 1 - u * u));
   };
   const accMemo = new Map(), brkMemo = new Map();
-  const accel = (v) => {
+  const accel = (v, b) => {
     const key = Math.round(v * 2);
-    let a = accMemo.get(key);
-    if (a === undefined) { a = longAccel(type, setup, key / 2, 1, 0, wet); accMemo.set(key, a); }
+    let a = accMemo.get(key + b * SECT);
+    if (a === undefined) { a = longAccel(type, setups[b], key / 2, 1, 0, wet); accMemo.set(key + b * SECT, a); }
     return a;
   };
-  const brake = (v) => {
+  const brake = (v, b) => {
     const key = Math.round(v * 2);
-    let a = brkMemo.get(key);
-    if (a === undefined) { a = -longAccel(type, setup, key / 2, 0, 1, wet); brkMemo.set(key, a); }
+    let a = brkMemo.get(key + b * SECT);
+    if (a === undefined) { a = -longAccel(type, setups[b], key / 2, 0, 1, wet); brkMemo.set(key + b * SECT, a); }
     return a;
   };
 
@@ -74,14 +83,14 @@ export function solveLap(circuit, type, setup, wet = false) {
     // 2 — forward (acceleration)
     for (let j = 0; j < N; j++) {
       const i = j, nx = (j + 1) % N;
-      const a = accel(v[i]) * longShare(v[i], circuit.kappa[i]) - G * grade[i];
+      const a = accel(v[i], sector[i]) * longShare(v[i], i) - G * grade[i];
       const vn = Math.sqrt(Math.max(V_MIN * V_MIN, v[i] * v[i] + 2 * a * ds));
       if (vn < v[nx]) v[nx] = Math.max(V_MIN, vn);
     }
     // 3 — backward (braking)
     for (let j = N - 1; j >= 0; j--) {
       const i = j, nx = (j + 1) % N;
-      const a = brake(v[nx]) * longShare(v[nx], circuit.kappa[nx]) + G * grade[i];
+      const a = brake(v[nx], sector[nx]) * longShare(v[nx], nx) + G * grade[i];
       const vp = Math.sqrt(Math.max(V_MIN * V_MIN, v[nx] * v[nx] + 2 * Math.max(a, 0.5) * ds));
       if (vp < v[i]) v[i] = vp;
     }

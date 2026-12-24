@@ -140,6 +140,8 @@ export function buildCircuit(def, ds = 5) {
     wrap: (s) => ((s % length) + length) % length,
     kappaAt: (s) => lerpTable(kappa, s),
     xyAt: (s) => ({ x: lerpTable(x, s), y: lerpTable(y, s) }),
+    /** Compass bearing of the driven line [rad], clockwise from north (+y). */
+    bearingAt: (s) => Math.atan2(lerpTable(x, s + step) - lerpTable(x, s - step), lerpTable(y, s + step) - lerpTable(y, s - step)),
     elevationAt,
     gradeAt: (s) => (elevationAt(s + 2.5) - elevationAt(s - 2.5)) / 5,
     /**

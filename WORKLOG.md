@@ -85,3 +85,18 @@ Summary of development on the simulator, grouped by date. Written 2026-07-26.
 merge), with headless Playwright screenshot verification for every visual
 change, and physics derived on paper before implementation (Bernoulli,
 Ackermann, banked-frame lateral g, circle-arc bend tables).*
+
+---
+
+## 2026-12-24 — Drive it yourself, real wind, tyre life
+
+- **DRIVE mode**: the user has the pedals (W/S or arrows, touch pedals on a
+  phone), automatic or manual gears (Q/E). The car steers itself; too much
+  speed in a corner slides it wide, over the grass and into the tyre wall. A
+  cue shows the next corner's speed and distance, and when to brake.
+- **Wind**: a compass wind, 0–80 km/h. It becomes head, tail or side wind as
+  the car turns, and changes drag, downforce, balance, grip, the ideal lap and
+  the flow pictures.
+- **Tyre life**: wear per wheel from load, grip use and distance. Worn tyres
+  lose grip in the whole model. Tap a wheel for its card. Rates: OFF, REAL, ×10.
+  Constants are representative estimates; there is no temperature model.

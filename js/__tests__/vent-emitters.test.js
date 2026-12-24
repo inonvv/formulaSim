@@ -301,17 +301,17 @@ describe('VentEmitterSystem per-frame speed', () => {
     expect(ves._phase[i]).toBeCloseTo(0.18, 5);
   });
 
-  it('V8. main.js propagates state.speed to vents in the per-frame block (not only syncEffects)', async () => {
+  it('V8. main.js propagates the air speed to vents in the per-frame block (not only syncEffects)', async () => {
     const { readFileSync } = await import('node:fs');
     const { fileURLToPath } = await import('node:url');
     const src = readFileSync(fileURLToPath(new URL('../main.js', import.meta.url)), 'utf8');
     // The per-frame block runs from the cfd.setSpeed call to vents.update —
     // without vents.setSpeed there, vent jets freeze at the last-clicked
     // speed while state.speed lerps toward its target.
-    const start = src.indexOf('cfd.setSpeed(state.speed)');
+    const start = src.indexOf('cfd.setSpeed(air)', src.indexOf('function animate()'));
     const end   = src.indexOf('vents.update(dt)');
     expect(start).toBeGreaterThan(-1);
     expect(end).toBeGreaterThan(start);
-    expect(src.slice(start, end)).toContain('vents.setSpeed(state.speed)');
+    expect(src.slice(start, end)).toContain('vents.setSpeed(air)');
   });
 });

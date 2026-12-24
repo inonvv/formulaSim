@@ -93,7 +93,33 @@ export function firingHz(type, rpm) {
 }
 
 export function createPowertrainState() {
-  return { gear: 0, rpm: 0, rpm01: 0, shifted: 0 };
+  return { gear: 0, rpm: 0, rpm01: 0, shifted: 0, manual: false, _shift: 0 };
+}
+
+/**
+ * Driver shift (manual gearbox): dir +1 up, −1 down. Refused at the ends of
+ * the box and when the lower gear would over-rev the engine.
+ * @returns whether the shift was made; stepPowertrain reports it in `shifted`.
+ */
+export function requestShift(st, type, dir, kmh) {
+  const p = getPowertrain(type);
+  const g = Math.max(st.gear, 1) + dir;
+  if (g < 1 || g > p.vGear.length) return false;
+  if (dir < 0 && rpmInGearAt(type, g, kmh) > p.limit) return false;
+  st.gear = g;
+  st._shift = dir;
+  return true;
+}
+
+/** Share of full power available in a manually chosen gear: 1 at the shift
+ *  point, weak at low revs, 0 on the limiter. First gear can slip its clutch. */
+export function manualPower(type, gear, kmh) {
+  const p = getPowertrain(type);
+  const rpm = rpmInGearAt(type, gear, kmh);
+  if (rpm > p.limit) return 0;
+  const r = Math.min(1, rpm / p.shift);
+  const f = 1.5 * r - 0.5 * r * r * r;
+  return Math.max(f, gear <= 1 ? 0.7 : 0.08);
 }
 
 /**
@@ -103,8 +129,14 @@ export function createPowertrainState() {
  */
 export function stepPowertrain(st, type, kmh, throttle = 1) {
   const prev = st.gear;
-  st.gear = nextGear(type, prev, kmh, throttle);
-  st.shifted = st.gear > prev && prev > 0 ? 1 : (st.gear < prev && st.gear > 0 ? -1 : 0);
+  if (st.manual) {
+    st.gear = Math.min(Math.max(prev, 1), getPowertrain(type).vGear.length);
+    st.shifted = st._shift;
+  } else {
+    st.gear = nextGear(type, prev, kmh, throttle);
+    st.shifted = st.gear > prev && prev > 0 ? 1 : (st.gear < prev && st.gear > 0 ? -1 : 0);
+  }
+  st._shift = 0;
   st.rpm = engineRpm(type, st.gear, kmh, throttle);
   st.rpm01 = rpm01(type, st.rpm);
   return st;

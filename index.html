@@ -45,6 +45,27 @@
     <span id="arcade-combo">×2</span>
   </div>
 
+  <!-- ── DRIVE mode: corner cue + touch pedals ─────────────────── -->
+  <div id="drive-cue" aria-live="off"><b id="dc-main"></b><span id="dc-sub"></span></div>
+  <div id="drive-pads">
+    <div class="pad-col pad-left">
+      <button class="pad pad-shift" id="pad-down" aria-label="Shift down">&minus;</button>
+      <button class="pad pad-pedal" id="pad-brake" aria-label="Brake pedal">BRAKE</button>
+    </div>
+    <div class="pad-col pad-right">
+      <button class="pad pad-shift" id="pad-up" aria-label="Shift up">+</button>
+      <button class="pad pad-pedal" id="pad-gas" aria-label="Throttle pedal">GAS</button>
+    </div>
+  </div>
+
+  <!-- ── Tyre card (tap a wheel) ───────────────────────────────── -->
+  <div id="tire-card" role="status">
+    <div id="tc-title"></div>
+    <div id="tc-bar"><div id="tc-fill"></div></div>
+    <div id="tc-text"></div>
+    <div id="tc-left"></div>
+  </div>
+
   <!-- ── Arcade countdown overlay (3-2-1-GO) ───────────────────── -->
   <div id="countdown-overlay"><span id="countdown-num">3</span></div>
 
@@ -72,6 +93,10 @@
       <span class="tm-caret" aria-hidden="true">&#9662;</span>
     </button>
     <div id="telemetry-body">
+      <div id="wind-row" hidden>
+        <span id="wind-arrow" aria-hidden="true">&#8593;</span>
+        <span id="wind-text"></span>
+      </div>
       <div class="tm-grid">
         <div class="tm-cell tm-cell-df">
           <span class="tm-k">DOWNFORCE</span>
@@ -114,12 +139,12 @@
           <span class="tm-k">TYRE LOAD kN</span>
           <div id="tm-wheels">
             <div class="tm-car-outline"></div>
-            <div class="tm-wheel tm-w-fl"><div class="tm-wbar"><div class="tm-wfill" id="tm-w-FL"></div></div><span id="tm-wv-FL">0.0</span></div>
-            <div class="tm-wheel tm-w-fr"><div class="tm-wbar"><div class="tm-wfill" id="tm-w-FR"></div></div><span id="tm-wv-FR">0.0</span></div>
-            <div class="tm-wheel tm-w-rl"><div class="tm-wbar"><div class="tm-wfill" id="tm-w-RL"></div></div><span id="tm-wv-RL">0.0</span></div>
-            <div class="tm-wheel tm-w-rr"><div class="tm-wbar"><div class="tm-wfill" id="tm-w-RR"></div></div><span id="tm-wv-RR">0.0</span></div>
+            <button class="tm-wheel tm-w-fl" data-wheel="FL" aria-label="Show FL tyre life"><span class="tm-wbar"><span class="tm-wfill" id="tm-w-FL"></span></span><span class="tm-wtxt"><span id="tm-wv-FL">0.0</span><b id="tm-wl-FL">100%</b></span></button>
+            <button class="tm-wheel tm-w-fr" data-wheel="FR" aria-label="Show FR tyre life"><span class="tm-wbar"><span class="tm-wfill" id="tm-w-FR"></span></span><span class="tm-wtxt"><span id="tm-wv-FR">0.0</span><b id="tm-wl-FR">100%</b></span></button>
+            <button class="tm-wheel tm-w-rl" data-wheel="RL" aria-label="Show RL tyre life"><span class="tm-wbar"><span class="tm-wfill" id="tm-w-RL"></span></span><span class="tm-wtxt"><span id="tm-wv-RL">0.0</span><b id="tm-wl-RL">100%</b></span></button>
+            <button class="tm-wheel tm-w-rr" data-wheel="RR" aria-label="Show RR tyre life"><span class="tm-wbar"><span class="tm-wfill" id="tm-w-RR"></span></span><span class="tm-wtxt"><span id="tm-wv-RR">0.0</span><b id="tm-wl-RR">100%</b></span></button>
           </div>
-          <span class="tm-sub">colour = grip used</span>
+          <span class="tm-sub">kN load &middot; % tyre life</span>
         </div>
       </div>
 
@@ -196,6 +221,7 @@
 
       <!-- Mobile-only tab bar (hidden on desktop via CSS) -->
       <div class="mobile-tabs">
+        <button class="tab-btn" data-section="section-mode" aria-label="Simulate, drive or arcade">🎮<span>Mode</span></button>
         <button class="tab-btn" data-section="section-car" aria-label="Car selection">🚗<span>Car</span></button>
         <button class="tab-btn" data-section="section-track" aria-label="Track selection">🏁<span>Track</span></button>
         <button class="tab-btn" data-section="section-speed" aria-label="Speed controls">⚡<span>Speed</span></button>
@@ -209,11 +235,20 @@
 
     <div id="panel-body">
 
-      <!-- Mode (SIMULATE = the classic app, ARCADE = timed coin run) -->
+      <!-- Mode (SIMULATE = the classic app, DRIVE = your pedals, ARCADE = timed coin run) -->
       <section class="ctrl-group" id="section-mode">
         <div class="btn-row mode-row" id="mode-btns">
           <button class="mode-btn active" data-mode="sim" aria-pressed="true">SIMULATE</button>
+          <button class="mode-btn" data-mode="drive" aria-pressed="false">DRIVE</button>
           <button class="mode-btn" data-mode="arcade" aria-pressed="false">ARCADE</button>
+        </div>
+        <div id="drive-ctrl" class="sub-ctrl" hidden>
+          <label class="group-label">GEARBOX</label>
+          <div class="btn-row">
+            <button class="preset-btn gear-btn active" data-gearbox="auto" aria-pressed="true">AUTO</button>
+            <button class="preset-btn gear-btn" data-gearbox="manual" aria-pressed="false">MANUAL</button>
+          </div>
+          <span class="ctrl-note">W gas, S brake. Q down, E up. The car steers itself. Brake late and it runs wide.</span>
         </div>
       </section>
 
@@ -263,6 +298,14 @@
           <button id="drs-btn" class="preset-btn drs-btn" aria-pressed="false" aria-label="Toggle DRS">DRS CLOSED</button>
           <button id="aero-reset-btn" class="preset-btn" aria-label="Reset aero setup">DEFAULT</button>
         </div>
+        <label class="group-label">TYRE WEAR</label>
+        <div class="btn-row">
+          <button class="preset-btn wear-btn" data-wear="off" aria-pressed="false">OFF</button>
+          <button class="preset-btn wear-btn active" data-wear="real" aria-pressed="true">REAL</button>
+          <button class="preset-btn wear-btn" data-wear="fast" aria-pressed="false">&times;10</button>
+          <button class="preset-btn" id="new-tires-btn" aria-label="Fit new tyres">NEW TYRES</button>
+        </div>
+        <span class="ctrl-note">Tap a wheel on the car to see its life.</span>
       </section>
 
       <!-- Environment -->
@@ -286,6 +329,12 @@
           <label class="group-label" for="rain-slider">RAIN INTENSITY — <span id="rain-label-val">70</span>%</label>
           <input type="range" id="rain-slider" min="10" max="100" step="5" value="70" aria-label="Rain intensity percent" />
           <div class="range-ends"><span>DRIZZLE</span><span>STORM</span></div>
+        </div>
+        <label class="group-label" for="wind-slider">WIND &mdash; <span id="wind-label-val">OFF</span></label>
+        <input type="range" id="wind-slider" min="0" max="80" step="5" value="0" aria-label="Wind speed km/h" />
+        <div id="wind-dir-row" class="sub-ctrl" hidden>
+          <label class="group-label" for="wind-dir-slider">WIND FROM &mdash; <span id="wind-dir-val">W</span></label>
+          <input type="range" id="wind-dir-slider" min="0" max="345" step="15" value="270" aria-label="Wind direction degrees" />
         </div>
         <label class="group-label">TURNS</label>
         <div class="btn-row" id="turn-btns">

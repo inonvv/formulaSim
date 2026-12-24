@@ -30,7 +30,15 @@ import {
   createVehicleState, stepVehicle, lookAheadCap, defaultSetup, normalizeSetup, getVehicleParams,
 } from './vehicle-model.js';
 import { createTelemetryHud, telemetryView, vmaxLabel } from './telemetry-hud.js';
-import { createPowertrainState, stepPowertrain } from './powertrain.js';
+import { createPowertrainState, stepPowertrain, requestShift, manualPower } from './powertrain.js';
+import {
+  createDriveState, stepPedals, stepRunWide, surfaceDrag, easeBack, nextCorner, shouldBrake,
+  SURFACE, ROAD_LIMITS, PEDAL_KEYS,
+} from './drive-mode.js';
+import { relativeWind, windView, compassLabel } from './wind.js';
+import {
+  createTireLife, stepTireLife, freshTires, rebaseEstimate, tireGrips, gripKey, tireCard, WEAR_RATES,
+} from './tire-life.js';
 import { blendWeather, rainLightMix, createLightning } from './weather.js';
 import { WakeEffect } from './wake-effect.js';
 import { turnFlow } from './flow-asymmetry.js';
@@ -191,7 +199,7 @@ const debugOverlay = createDebugOverlay(scene);
    STATE
 ══════════════════════════════════════════════════════════════════ */
 const state = {
-  mode:       'sim',      // 'sim' | 'arcade' — top-level app mode (game plan §3)
+  mode:       'sim',      // 'sim' | 'drive' | 'arcade' — top-level app mode
   carType:    'F1',
   speed:      0,          // km/h
   targetSpeed: 0,
@@ -224,6 +232,11 @@ const state = {
   vehicle:    createVehicleState(),
   aeroSetups: {},         // { [carType]: {wing, rideHeightMm, drs, yawDeg} }
   powertrain: createPowertrainState(),   // gear + engine rpm (powertrain.js)
+  drive:      createDriveState(),        // DRIVE pedals + sideways slide (drive-mode.js)
+  wind:       { speedKmh: 0, fromDeg: 270 },   // compass wind over the whole track (wind.js)
+  tires:      createTireLife(),          // wear per wheel (tire-life.js)
+  wearMode:   'real',     // 'off' | 'real' | 'fast' (WEAR_RATES)
+  tireSel:    null,       // wheel shown in the tyre card: 'FL' | 'FR' | 'RL' | 'RR'
   rainIntensity: 0.7,     // 0..1 — how hard it rains while the rain env is on
   brakeHeat:  0,          // 0..1 disc temperature proxy driving the brake glow
   // Circuit mode: 'test' = the random-turn test track, 'spa' = a real lap.
@@ -264,6 +277,24 @@ function currentSetup() {
     || (state.aeroSetups[state.carType] = defaultSetup(state.carType));
 }
 
+/** Wind in the car's frame now. ARCADE has no wind: its strafe owns that channel. */
+function carWind() {
+  return state.mode === 'arcade' ? { head: 0, cross: 0 } : relativeWind(state.wind, trackPath.bearing);
+}
+
+/** Air speed along the car [km/h] — what the flow pictures are drawn for. */
+function airKmh() {
+  return Math.max(0, state.speed + carWind().head * 3.6);
+}
+
+/** Aero setup plus the running conditions: wind, tyre wear and the surface. */
+function runSetup() {
+  if (state.mode === 'arcade') return currentSetup();
+  const grips = tireGrips(state.tires);
+  if (state.mode === 'drive') for (const k in grips) grips[k] *= SURFACE[state.drive.surface].grip;
+  return { ...currentSetup(), ...carWind(), tireGrip: grips };
+}
+
 /* Circuits are built on first use (the racing-line solve costs ~50 ms). */
 const CIRCUIT_DEFS = { spa: SPA };
 const CIRCUIT_SCENERY = { spa: SPA_SCENERY };
@@ -279,16 +310,20 @@ let _lapPlanDueAt = 0;    // performance.now() after which a stale lap plan is r
    (car, setup, grip) combination; cleared whenever any of them changes. */
 const _capCache = new Map();
 let _capKey = '';
+let _gripKey = '';
+let _planStale = false;   // tyres wore on: re-solve, but keep the old plan until then
 
 /**
  * Advance the vehicle model one frame and publish state.speed from it.
  * SIM: a driver model chases the selected target speed with real power /
  * traction / drag limits and brakes for the corners it can see ahead.
+ * DRIVE: the user's pedals drive the same model; too much speed in a corner
+ * pushes the car wide.
  * ARCADE: speed keeps its game-tuned lerp; the model only observes it.
  */
 function stepVehicleModel(dt) {
   const type  = state.carType;
-  const setup = currentSetup();
+  const setup = runSetup();
   const wet   = wetNow();
   const vs    = state.vehicle;
   const s0    = trackPath.pose.s;
@@ -298,7 +333,14 @@ function stepVehicleModel(dt) {
     stepVehicle(vs, { type, setup, wet, dt, targetV: state.targetSpeed / 3.6, kappa: 0, forcedV: state.speed / 3.6 });
     return;
   }
-  const key = `${type}|${setup.wing}|${setup.rideHeightMm}|${setup.drs}|${setup.yawDeg}|${wet}`;
+  const wind = state.wind;
+  const planSetup = { ...currentSetup(), tireGrip: tireGrips(state.tires) };
+  // The test track has no fixed layout to plan for: drive its corners for the
+  // worst case, the wind from behind (least downforce).
+  const capSetup = wind.speedKmh > 0 ? { ...planSetup, head: -wind.speedKmh / 3.6, cross: 0 } : planSetup;
+  const key = `${type}|${setup.wing}|${setup.rideHeightMm}|${setup.drs}|${setup.yawDeg}|${wet}|${wind.speedKmh}|${wind.speedKmh > 0 ? wind.fromDeg : 0}`;
+  const gk = gripKey(state.tires);
+  if (gk !== _gripKey) { _gripKey = gk; _capCache.clear(); _planStale = true; }
   if (key !== _capKey) {
     _capCache.clear();
     _capKey = key;
@@ -311,8 +353,9 @@ function stepVehicleModel(dt) {
   const circuit = trackPath.circuit;
   let capV, grade = 0;
   if (circuit) {
-    if (!state.lapPlan && performance.now() >= _lapPlanDueAt) {
-      state.lapPlan = solveLap(circuit, type, setup, wet);
+    if ((!state.lapPlan || _planStale) && performance.now() >= _lapPlanDueAt) {
+      _planStale = false;
+      state.lapPlan = solveLap(circuit, type, planSetup, wet, wind);
       circuitHud.setLap(state.lapPlan);
     }
     const lapS = trackPath.lapS;
@@ -321,12 +364,68 @@ function stepVehicleModel(dt) {
     // come on before the braking point rather than after it.
     capV = state.lapPlan
       ? Math.min(state.lapPlan.vAt(lapS), state.lapPlan.vAt(lapS + vs.v * 0.15))
-      : lookAheadCap(type, setup, vs.v, ds => trackPath.curvatureAt(s0 + ds), wet, _capCache);
+      : lookAheadCap(type, capSetup, vs.v, ds => trackPath.curvatureAt(s0 + ds), wet, _capCache);
   } else {
-    capV = lookAheadCap(type, setup, vs.v, ds => trackPath.curvatureAt(s0 + ds), wet, _capCache);
+    capV = lookAheadCap(type, capSetup, vs.v, ds => trackPath.curvatureAt(s0 + ds), wet, _capCache);
   }
-  stepVehicle(vs, { type, setup, wet, dt, targetV: state.targetSpeed / 3.6, kappa, capV, grade });
+  if (state.mode === 'drive') {
+    stepDrive(state.paused ? 0 : dt, { type, setup, wet, kappa, capV, grade, s0 });
+  } else {
+    stepVehicle(vs, { type, setup, wet, dt, targetV: state.targetSpeed / 3.6, kappa, capV, grade });
+    if (!state.paused) easeBack(state.drive, dt);
+  }
   state.speed = vs.v * 3.6;
+  if (!state.paused) stepTireLife(state.tires, { type, vs, dt, wet, rate: WEAR_RATES[state.wearMode] });
+}
+
+/** One frame of DRIVE mode: pedals → forces → slide off the line. */
+const heldKeys = { throttle: false, brake: false };
+const heldPads = { throttle: false, brake: false };
+function stepDrive(dt, { type, setup, wet, kappa, capV, grade, s0 }) {
+  const d = state.drive, vs = state.vehicle, pt = state.powertrain;
+  stepPedals(d, { throttle: heldKeys.throttle || heldPads.throttle, brake: heldKeys.brake || heldPads.brake }, dt);
+  stepVehicle(vs, {
+    type, setup, wet, dt, kappa, grade, targetV: vs.v,
+    pedals: d,
+    powerFactor: pt.manual ? manualPower(type, Math.max(pt.gear, 1), vs.v * 3.6) : 1,
+    extraDecel: surfaceDrag(d, vs.v, vs.overLimit),
+  });
+  if (dt > 0) {
+    stepRunWide(d, {
+      v: vs.v, kappa, ayMax: vs.ayMax, dt,
+      center: trackPath.centerOffsetAt(s0),
+      road: ROAD_LIMITS[trackPath.circuit ? 'circuit' : 'test'],
+    });
+    if (d.hitWall) { vs.v *= 0.5; _wallMsgT = 1; }
+    _wallMsgT = Math.max(0, _wallMsgT - dt);
+  }
+  updateDriveCue(vs, capV);
+}
+
+/* Corner cue: what to do now, and the next corner's planned speed. */
+let _wallMsgT = 0;
+const _cue = { el: document.getElementById('drive-cue'), main: document.getElementById('dc-main'), sub: document.getElementById('dc-sub'), last: '' };
+function updateDriveCue(vs, capV) {
+  const d = state.drive, circuit = trackPath.circuit;
+  const next = circuit ? nextCorner(state.lapPlan, trackPath.lapS) : null;
+  const brake = circuit ? shouldBrake(state.lapPlan, trackPath.lapS, vs.v) : vs.v > capV + 1;
+  let kind = 'ok', main = '', sub = '';
+  if (_wallMsgT > 0)               { kind = 'bad';  main = 'BARRIER'; }
+  else if (d.surface === 'grass')  { kind = 'bad';  main = 'OFF TRACK'; }
+  else if (vs.overLimit)           { kind = 'bad';  main = 'TOO FAST'; }
+  else if (brake)                  { kind = 'warn'; main = 'BRAKE'; }
+  else if (vs.v < 1 && !d.throttle) main = window.matchMedia('(pointer: coarse)').matches ? 'HOLD GAS TO GO' : 'HOLD W TO GO';
+  if (next) {
+    const name = circuit.cornerAt(trackPath.lapS + next.dist);
+    sub = `${name ? `${name} ` : 'Next corner '}${Math.round(next.v * 3.6)} km/h in ${Math.round(next.dist / 10) * 10} m`;
+  }
+  const key = `${kind}|${main}|${sub}`;
+  if (key === _cue.last) return;
+  _cue.last = key;
+  _cue.el.dataset.kind = kind;
+  _cue.el.classList.toggle('show', !!(main || sub));
+  _cue.main.textContent = main;
+  _cue.sub.textContent = sub;
 }
 
 /* ── ARCADE game (pure state machine — main.js only wires it) ───── */
@@ -587,19 +686,19 @@ function wireRainCoupling() {
 }
 
 function syncEffects() {
-  const sp = state.speed;
-  airflow.setSpeed(sp);
-  rain.setSpeed(sp);
-  cfd.setSpeed(sp);
-  vents.setSpeed(sp);
-  wake.setSpeed(sp);
+  const air = airKmh();
+  airflow.setSpeed(air);
+  rain.setSpeed(state.speed);
+  cfd.setSpeed(air);
+  vents.setSpeed(air);
+  wake.setSpeed(air);
   wake.setVisible(state.activeEnvs.has('wake'));
   airflow.setVisible(state.activeEnvs.has('airflow'));
   rain.setVisible(state.activeEnvs.has('rain'));
   cfd.setVisible(state.activeEnvs.has('cfd'));
   // CFD legend follows the env toggle; the probe tooltip never outlives it.
   syncCfdLegend(document.getElementById('cfd-legend'), state.activeEnvs.has('cfd'));
-  document.getElementById('wake-legend').classList.toggle('show', state.activeEnvs.has('wake') && state.mode === 'sim');
+  document.getElementById('wake-legend').classList.toggle('show', state.activeEnvs.has('wake') && state.mode !== 'arcade');
   if (!state.activeEnvs.has('cfd')) {
     document.getElementById('cfd-probe-tip')?.classList.remove('show');
   }
@@ -701,6 +800,102 @@ renderer.domElement.addEventListener('pointermove', runProbe);
 // INFO cards work on mobile. Misses hide the card via the same path.
 renderer.domElement.addEventListener('pointerdown', (e) => {
   if (state.infoMode) runProbe(e, true);
+});
+
+/* ── Tyre card: tap a wheel ──────────────────────────────────────
+   A tap (not an orbit drag) on a wheel opens the card and puts a ring on
+   that tyre, both coloured by its life. A tap elsewhere closes it. */
+const tireEls = Object.fromEntries(['card', 'title', 'fill', 'text', 'left']
+  .map(k => [k, document.getElementById(k === 'card' ? 'tire-card' : `tc-${k}`)]));
+const tireRing = new THREE.Mesh(
+  new THREE.TorusGeometry(1, 0.045, 8, 48),
+  new THREE.MeshBasicMaterial({ color: 0x00ff00, depthTest: false, transparent: true, opacity: 0.9 }));
+tireRing.renderOrder = 10;
+tireRing.visible = false;
+scene.add(tireRing);
+const _wheelPos = new THREE.Vector3();
+
+function wheelObject(k) { return state.wheels[k] || state.wheels[`w${k}`] || null; }
+
+/** World centre of a wheel. GLB wheel groups can have their origin on the car's
+ *  centreline, so the centre is measured once from the geometry. */
+const _wheelBox = new THREE.Box3();
+function wheelCenter(k, out) {
+  const w = wheelObject(k);
+  if (!w.userData._center) {
+    w.updateWorldMatrix(true, true);
+    w.userData._center = w.worldToLocal(_wheelBox.setFromObject(w).getCenter(new THREE.Vector3()));
+  }
+  return w.localToWorld(out.copy(w.userData._center));
+}
+window.__fsim.wheelCenter = (k) => wheelCenter(k, new THREE.Vector3());   // verify-script hook
+function wheelR() { return state.carMeasure?.wheelRadius ?? 0.33; }
+
+function selectTire(k) {
+  state.tireSel = k && k !== state.tireSel ? k : null;
+  updateTireCard();
+}
+
+function updateTireCard() {
+  const k = state.tireSel;
+  const obj = k && state.mode !== 'arcade' ? wheelObject(k) : null;
+  tireRing.visible = !!obj;
+  tireEls.card.classList.toggle('show', !!obj);
+  if (!obj) return;
+  const c = tireCard(state.tires, k, { lapLength: trackPath.circuit?.length ?? 0 });
+  const use = Math.round((state.vehicle.usage?.[k] ?? 0) * 100);
+  const put = (el, v) => { if (el.textContent !== v) el.textContent = v; };
+  put(tireEls.title, c.title);
+  put(tireEls.text, `Life ${c.life}%  ·  Grip ${c.grip}%  ·  In use ${use}%`);
+  put(tireEls.left, c.left || (state.wearMode === 'off' ? 'wear is off' : 'drive to see the distance left'));
+  tireEls.fill.style.width = `${c.life}%`;
+  tireEls.fill.style.background = c.color;
+  wheelCenter(k, _wheelPos);
+  tireRing.position.copy(_wheelPos);
+  tireRing.position.x += Math.sign(_wheelPos.x) * 0.18;   // outer face of the tyre
+  tireRing.rotation.set(0, Math.PI / 2 + state.steerVis * (k[0] === 'F' ? 1 : 0), 0);
+  tireRing.scale.setScalar(wheelR() * 1.08);
+  tireRing.material.color.setStyle(c.color);
+  // The card sits beside the wheel, clamped inside the window.
+  _wheelPos.project(camera);
+  const w = tireEls.card.offsetWidth, h = tireEls.card.offsetHeight;
+  const x = (_wheelPos.x * 0.5 + 0.5) * window.innerWidth + 24;
+  const y = (-_wheelPos.y * 0.5 + 0.5) * window.innerHeight - h - 24;
+  const panelEl = document.getElementById('panel');
+  const right = window.innerWidth > 640 ? panelEl.getBoundingClientRect().left : window.innerWidth;
+  tireEls.card.style.left = `${Math.max(8, Math.min(x, right - w - 8))}px`;
+  tireEls.card.style.top  = `${Math.max(8, Math.min(y, window.innerHeight - h - 76))}px`;
+}
+
+let _tapDown = null;
+const _wheelSphere = new THREE.Sphere();
+const _wheelHit = new THREE.Vector3();
+renderer.domElement.addEventListener('pointerdown', (e) => {
+  _tapDown = { x: e.clientX, y: e.clientY, t: performance.now() };
+});
+renderer.domElement.addEventListener('pointerup', (e) => {
+  const d = _tapDown;
+  _tapDown = null;
+  if (!d || state.infoMode || state.mode === 'arcade') return;
+  if (Math.hypot(e.clientX - d.x, e.clientY - d.y) > 8 || performance.now() - d.t > 500) return;
+  probeNdc.set((e.clientX / window.innerWidth) * 2 - 1, (e.clientY / window.innerHeight) * -2 + 1);
+  probeRaycaster.setFromCamera(probeNdc, camera);
+  // A tap through the spokes still counts: test each wheel as a sphere, and
+  // drop it when bodywork stands in front of it.
+  const bodyAt = probeRaycaster.intersectObjects(state._infoTargets, true)[0]?.distance ?? Infinity;
+  let found = null, best = bodyAt + 0.02;
+  for (const k of ['FL', 'FR', 'RL', 'RR']) {
+    if (!wheelObject(k)) continue;
+    _wheelSphere.set(wheelCenter(k, _wheelPos), wheelR());
+    if (!probeRaycaster.ray.intersectSphere(_wheelSphere, _wheelHit)) continue;
+    const t = _wheelHit.distanceTo(probeRaycaster.ray.origin);
+    if (t < best) { best = t; found = k; }
+  }
+  if (found) selectTire(found);
+  else if (state.tireSel) selectTire(null);
+});
+document.querySelectorAll('.tm-wheel').forEach(b => {
+  b.addEventListener('click', () => selectTire(b.dataset.wheel));
 });
 
 /* ══════════════════════════════════════════════════════════════════
@@ -839,6 +1034,18 @@ function updateHUD(speed) {
   fill.classList.toggle('redline', rpmVal > 0.88);
 }
 
+/** Wind relative to the car: the arrow turns as the car turns. */
+const windRow = document.getElementById('wind-row');
+const windArrow = document.getElementById('wind-arrow');
+const windText = document.getElementById('wind-text');
+function updateWindRow() {
+  const v = state.mode === 'arcade' ? null : windView(state.wind, trackPath.bearing);
+  if (windRow.hidden !== !v) windRow.hidden = !v;
+  if (!v) return;
+  windArrow.style.transform = `rotate(${Math.round(v.arrowDeg)}deg)`;
+  if (windText.textContent !== v.text) windText.textContent = v.text;
+}
+
 /* ══════════════════════════════════════════════════════════════════
    ARCADE HUD + OVERLAYS (game plan Phase B)
 ══════════════════════════════════════════════════════════════════ */
@@ -973,6 +1180,18 @@ function updateChips() {
     const chip = document.createElement('div');
     chip.className = 'chip chip-drs';
     chip.textContent = 'DRS OPEN';
+    container.appendChild(chip);
+  }
+  if (state.wind.speedKmh > 0) {
+    const chip = document.createElement('div');
+    chip.className = 'chip chip-wind';
+    chip.textContent = `💨 WIND ${state.wind.speedKmh} FROM ${compassLabel(state.wind.fromDeg)}`;
+    container.appendChild(chip);
+  }
+  if (state.wearMode === 'fast') {
+    const chip = document.createElement('div');
+    chip.className = 'chip chip-turns';
+    chip.textContent = 'TYRE WEAR ×10';
     container.appendChild(chip);
   }
   if (state.turnMode !== 'auto') {           // scene must mirror the selection
@@ -1137,7 +1356,8 @@ function updateTrack(dt) {
   // ARCADE strafe: move the WORLD, not the car (plan decision 1). The sign
   // chain is pinned in game-mode.test.js: strafe right ⇒ world −x ⇒
   // apparent wind hits the +x side. Skyline stays put (infinite parallax).
-  if (state.mode === 'arcade') trackGroup.position.x += worldOffsetX(game.lateral.playerX);
+  // DRIVE uses the same offset when the car runs wide of its line.
+  trackGroup.position.x += worldOffsetX(state.mode === 'arcade' ? game.lateral.playerX : state.drive.x);
   skyline.group.rotation.y = w.rotY;   // horizon yaws with the turn, stays centred
   // Phase C: the near parallax ring adds a forward drift v·dt/(2π·200) on
   // top of the group rotY (its local rotation). The far ring keeps rotY
@@ -1295,18 +1515,20 @@ function animate() {
     // frame, but syncEffects only fires on UI events — without this the flow
     // picture (and the Phase-4 speed-bucket retrace) would freeze at the
     // speed captured when the user last clicked.
-    airflow.setSpeed(state.speed);
+    // Wind: the flow pictures follow the AIR speed, wheels and spray the road.
+    const air = airKmh();
+    airflow.setSpeed(air);
     rain.setSpeed(state.speed);
     // CFD too — its overlay opacity and recolor threshold read _speed; the
     // >5 km/h rebake trigger keeps the per-frame call amortized. Without
     // this, a single preset click left the overlay at the click-instant
     // speed (≈0) forever — CFD invisible in any deterministic session.
-    cfd.setSpeed(state.speed);
+    cfd.setSpeed(air);
     // Vents too — inlet phase advance and outlet jet speed read _speed in
     // update(); without this the vent streams freeze at the last-clicked
     // speed while state.speed lerps toward its target.
-    vents.setSpeed(state.speed);
-    wake.setSpeed(state.speed);
+    vents.setSpeed(air);
+    wake.setSpeed(air);
     const bendTable = pathBendTable(trackPath);
     wake.setPathBend?.(bendTable);
     airflow.setPathBend?.(bendTable);
@@ -1322,10 +1544,12 @@ function animate() {
     // Wind-tunnel yaw (AERO SETUP): the model is turned ψ to the stream, so
     // the air gains a lateral component v·tanψ — same channel as the strafe.
     const vFwd  = state.speed / 3.6;
-    const xWind = -strafeVx + vFwd * Math.tan(currentSetup().yawDeg * Math.PI / 180);
+    // Real wind (wind.js) adds its own cross component, which changes with
+    // the car's heading.
+    const xWind = -strafeVx + vFwd * Math.tan(currentSetup().yawDeg * Math.PI / 180) + carWind().cross;
     airflow.setCrosswind?.(xWind);
     rain.setCrosswind?.(xWind);
-    cfd.setSideslip?.(Math.atan2(xWind, Math.max(vFwd, 1)));
+    cfd.setSideslip?.(Math.atan2(xWind, Math.max(air / 3.6, 1)));
     // Aero setup → flow picture: wing level / DRS / dynamic ride height
     // scale the wing circulation, wake upwash and the Cp paint.
     const gains = state.vehicle.aero?.gains;
@@ -1341,7 +1565,7 @@ function animate() {
     // right difference; the wake turns with the steered, loaded tyres.
     {
       const vs = state.vehicle;
-      const kappaNow = state.mode === 'sim' ? trackPath.curvatureAt(trackPath.pose.s) : 0;
+      const kappaNow = state.mode !== 'arcade' ? trackPath.curvatureAt(trackPath.pose.s) : 0;
       cfd.setTurnFlow?.(turnFlow(kappaNow, vs.ay, vs.ayMax, state.carMeasure?.rearAxleZ));
       // True steer angle (wheelbase × curvature) — the on-screen wheels turn
       // further than that for legibility. Tyre loads are taken relative to
@@ -1404,7 +1628,9 @@ function animate() {
 
   // HUD
   updateHUD(state.speed);
-  telemetryHud.update(telemetryView(state.vehicle, state.carType, currentSetup()), dt);
+  telemetryHud.update(telemetryView(state.vehicle, state.carType, currentSetup(), state.tires), dt);
+  updateTireCard();
+  updateWindRow();
   if (trackPath.circuit) {
     circuitHud.update({
       lapS: trackPath.lapS,
@@ -1455,6 +1681,8 @@ document.querySelectorAll('.car-btn').forEach(btn => {
       syncAeroUI();
       return;
     }
+    freshTires(state.tires);       // a new car comes on new tyres
+    selectTire(null);
     // Aero controls follow the new car (its own remembered setup + ranges).
     syncAeroUI();
     // Re-clamp the speed target to the NEW car's vMax (e.g. 350 → 310 on GT).
@@ -1463,10 +1691,74 @@ document.querySelectorAll('.car-btn').forEach(btn => {
   });
 });
 
-/* ── Mode toggle (SIMULATE | ARCADE) ────────────────────────────── */
+/* ── DRIVE mode: enter / leave, gearbox, pedals ─────────────────── */
+function setGearbox(kind) {
+  state.powertrain.manual = kind === 'manual';
+  document.querySelectorAll('.gear-btn').forEach(b => {
+    const on = b.dataset.gearbox === kind;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-pressed', String(on));
+  });
+  document.body.classList.toggle('manual-gears', state.powertrain.manual);
+}
+document.querySelectorAll('.gear-btn').forEach(b => b.addEventListener('click', () => setGearbox(b.dataset.gearbox)));
+
+function driveShift(dir) {
+  if (state.mode !== 'drive' || state.paused) return;
+  if (!state.powertrain.manual) setGearbox('manual');   // the first shift takes over the box
+  requestShift(state.powertrain, state.carType, dir, state.speed);
+}
+
+function releasePedals() {
+  heldKeys.throttle = heldKeys.brake = heldPads.throttle = heldPads.brake = false;
+}
+window.addEventListener('blur', releasePedals);
+
+for (const [id, pedal] of [['pad-gas', 'throttle'], ['pad-brake', 'brake']]) {
+  const pad = document.getElementById(id);
+  const hold = (on) => (e) => {
+    e.preventDefault();
+    heldPads[pedal] = on;
+    pad.classList.toggle('held', on);
+    // Keep the pedal down when the thumb drifts off the pad.
+    if (on) try { pad.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
+  };
+  pad.addEventListener('pointerdown', hold(true));
+  for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) pad.addEventListener(ev, hold(false));
+  pad.addEventListener('contextmenu', e => e.preventDefault());
+}
+document.getElementById('pad-up').addEventListener('click', () => driveShift(1));
+document.getElementById('pad-down').addEventListener('click', () => driveShift(-1));
+
+function enterDrive() {
+  state.drive = createDriveState();
+  releasePedals();
+  // Random corners must appear early enough to brake for them.
+  trackPath.lookahead = 300;
+  // Chase view. The user can still orbit or pick another camera.
+  switchCamera('orbit');
+  camera.position.set(0, 2.5, 8.5);
+  orbit.target.set(0, 0.6, -3);
+}
+
+function leaveDrive() {
+  releasePedals();
+  setGearbox('auto');
+  trackPath.lookahead = TURN_CFG.LOOKAHEAD;
+  _cue.last = '';
+  _cue.el.classList.remove('show');
+  setSpeed(Math.round(state.speed / 5) * 5);    // the autopilot takes over at this speed
+}
+
+/* ── Mode toggle (SIMULATE | DRIVE | ARCADE) ────────────────────── */
 function setMode(mode) {
   if (state.mode === mode) return;
+  const prev = state.mode;
   state.mode = mode;
+  document.body.classList.toggle('mode-drive', mode === 'drive');
+  document.getElementById('drive-ctrl').hidden = mode !== 'drive';
+  if (prev === 'drive') leaveDrive();
+  if (mode === 'drive') enterDrive();
   document.querySelectorAll('.mode-btn').forEach(b => {
     const on = b.dataset.mode === mode;
     b.classList.toggle('active', on);
@@ -1482,6 +1774,7 @@ function setMode(mode) {
   document.getElementById('section-track').classList.toggle('collapsed-arcade', mode === 'arcade');
   if (mode === 'arcade') setTrack('test');
   if (mode === 'arcade') {
+    state.drive.x = 0;
     // Fresh run: zero the coin field / scoring / rolling counter, then
     // straight into the countdown (its overlay + ticks land next frame).
     coinField.reset();
@@ -1493,7 +1786,7 @@ function setMode(mode) {
     scene.fog = new THREE.Fog(ARCADE_FOG.color, ARCADE_FOG.near, ARCADE_FOG.far);
     skyline.near.visible = true;
     track.setArcadeProps(true);
-  } else {
+  } else if (prev === 'arcade') {
     game.reset();
     coinField.reset();
     scoring.reset();
@@ -1625,6 +1918,40 @@ drsBtn.addEventListener('click',     () => setAero({ drs: !currentSetup().drs })
 document.getElementById('aero-reset-btn').addEventListener('click', () => setAero(defaultSetup(state.carType)));
 syncAeroUI();
 window.__fsim.setAero = setAero;   // verify-script hook
+window.__fsim.setMode = setMode;
+
+/* ── TYRE WEAR ───────────────────────────────────────────────────── */
+function setWearMode(mode) {
+  state.wearMode = mode;
+  rebaseEstimate(state.tires);
+  document.querySelectorAll('.wear-btn').forEach(b => {
+    const on = b.dataset.wear === mode;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-pressed', String(on));
+  });
+  updateChips();
+}
+document.querySelectorAll('.wear-btn').forEach(b => b.addEventListener('click', () => setWearMode(b.dataset.wear)));
+document.getElementById('new-tires-btn').addEventListener('click', () => freshTires(state.tires));
+
+/* ── WIND ────────────────────────────────────────────────────────── */
+const windSlider    = document.getElementById('wind-slider');
+const windDirSlider = document.getElementById('wind-dir-slider');
+function setWind(patch) {
+  Object.assign(state.wind, patch);
+  const { speedKmh, fromDeg } = state.wind;
+  windSlider.value = speedKmh;
+  windDirSlider.value = fromDeg;
+  document.getElementById('wind-label-val').textContent = speedKmh > 0 ? `${speedKmh} km/h` : 'OFF';
+  document.getElementById('wind-dir-val').textContent = `${compassLabel(fromDeg)} (${fromDeg}°)`;
+  document.getElementById('wind-dir-row').hidden = !(speedKmh > 0);
+  updateChips();
+  syncEffects();
+}
+windSlider.addEventListener('input', () => setWind({ speedKmh: Number(windSlider.value) }));
+windDirSlider.addEventListener('input', () => setWind({ fromDeg: Number(windDirSlider.value) }));
+window.__fsim.setWind = setWind;
+
 
 /* ── TRACK (test track | real circuit) ───────────────────────────── */
 function setTrack(id) {
@@ -1637,6 +1964,8 @@ function setTrack(id) {
   // and the circuit's own scenery — or the wide test-track apron.
   track.setLayout(circuit ? 'circuit' : 'test', circuit, CIRCUIT_SCENERY[id] ?? null);
   track.update(trackPath);
+  freshTires(state.tires);
+  state.drive.x = state.drive.vx = 0;
   // A circuit starts from the grid: standing start, fresh lap clock.
   state.vehicle.v = 0;
   state.speed = 0;
@@ -1804,6 +2133,11 @@ document.getElementById('reset-btn').addEventListener('click', () => {
   // Aero setups back to each car's reference.
   state.aeroSetups = {};
   syncAeroUI();
+  setWind({ speedKmh: 0, fromDeg: 270 });
+  freshTires(state.tires);
+  setWearMode('real');
+  selectTire(null);
+  state.drive = createDriveState();
   // Back to the default turn schedule — reset means the full selection resets
   applyTurnMode('auto');
   // Zero the turn tally with the rest of the session state.
@@ -1903,6 +2237,11 @@ window.addEventListener('resize', () => {
 
 /* ── Keyboard shortcuts ─────────────────────────────────────────── */
 window.addEventListener('keydown', e => {
+  if (state.mode === 'drive' && !e.ctrlKey && !e.metaKey) {
+    const k = e.key.toLowerCase();
+    if (PEDAL_KEYS[k]) { e.preventDefault(); heldKeys[PEDAL_KEYS[k]] = true; return; }
+    if ((k === 'q' || k === 'e') && !e.repeat) { driveShift(k === 'e' ? 1 : -1); return; }
+  }
   switch (e.key) {
     case ' ':
       e.preventDefault();
@@ -1935,6 +2274,8 @@ window.addEventListener('keydown', e => {
 // Release strafe keys unconditionally — a mode switch mid-hold must not
 // leave a phantom key latched.
 window.addEventListener('keyup', e => {
+  const pedal = PEDAL_KEYS[e.key.toLowerCase()];
+  if (pedal) heldKeys[pedal] = false;
   if (e.key === 'ArrowLeft'  || e.key === 'a' || e.key === 'A') arcadeKeys.left  = false;
   if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') arcadeKeys.right = false;
 });

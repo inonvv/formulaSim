@@ -776,7 +776,7 @@ button:focus-visible, input:focus-visible {
 }
 
 /* ─── Speed + volume sliders ─────────────────────────────────────── */
-#speed-slider, #volume-slider, #rain-slider, #section-aero input[type=range] {
+#speed-slider, #volume-slider, #rain-slider, #wind-slider, #wind-dir-slider, #section-aero input[type=range] {
   -webkit-appearance: none;
   appearance: none;
   width: 100%;
@@ -1385,6 +1385,124 @@ button:focus-visible, input:focus-visible {
 
   /* ── Orbit hint ── */
   #orbit-hint { bottom: 72px; }
+}
+
+/* ─── DRIVE mode ────────────────────────────────────────────────── */
+.mode-btn:not(:first-child):not(:last-child) { border-radius: 0; border-left: none; }
+.mode-row .mode-btn { letter-spacing: 0.06em; }
+#panel-body #drive-ctrl[hidden] { display: none; }
+body.mode-drive #panel-body #section-speed,
+body.mode-drive .tab-btn[data-section="section-speed"] { display: none; }
+.ctrl-note { font-size: 0.68rem; line-height: 1.4; color: var(--dim); }
+.gear-btn.active, .wear-btn.active {
+  background: color-mix(in srgb, var(--c-aero) 20%, transparent);
+  border-color: var(--c-aero);
+  color: #fff;
+}
+#drive-cue {
+  position: fixed;
+  left: 50%;
+  bottom: 118px;
+  transform: translateX(-50%);
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 8px 18px;
+  border-radius: var(--radius);
+  border: 1px solid var(--panel-border);
+  background: rgba(8,9,14,0.72);
+  color: #fff;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 11;
+}
+#drive-cue.show { display: flex; }
+#dc-main { font-size: 1.25rem; letter-spacing: 0.08em; line-height: 1.1; }
+#dc-main:empty, #dc-sub:empty { display: none; }
+#dc-sub { font-size: 0.82rem; }
+#drive-cue[data-kind="warn"] { background: #b45309; border-color: #fbbf24; }
+#drive-cue[data-kind="bad"]  { background: #a50f20; border-color: #ff6b7d; }
+
+/* Pedals for touch screens; a mouse user has the keys. */
+#drive-pads { display: none; }
+@media (pointer: coarse), (max-width: 640px) {
+  body.mode-drive #drive-pads { display: block; }
+}
+.pad-col { position: fixed; bottom: 24px; display: flex; flex-direction: column; align-items: center; gap: 10px; z-index: 12; }
+.pad-left  { left: 16px; }
+.pad-right { right: calc(var(--panel-w) + 16px); }
+.pad {
+  border: 1px solid rgba(255,255,255,0.35);
+  background: rgba(8,9,14,0.62);
+  color: #fff;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.pad-pedal { width: 84px; height: 108px; border-radius: 14px; font-size: 0.85rem; }
+.pad-shift { width: 56px; height: 48px; border-radius: 12px; font-size: 1.3rem; display: none; }
+body.manual-gears .pad-shift { display: block; }
+#pad-gas.held   { background: var(--ok); }
+#pad-brake.held { background: var(--accent); }
+
+/* ─── Tyre card ─────────────────────────────────────────────────── */
+#tire-card {
+  position: fixed;
+  display: none;
+  width: 236px;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  border: 1px solid var(--panel-border);
+  background: rgba(10,10,15,0.9);
+  color: #fff;
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  z-index: 30;
+}
+#tire-card.show { display: block; }
+#tc-title { font-weight: 700; margin-bottom: 6px; }
+#tc-bar { height: 8px; border-radius: 4px; background: rgba(255,255,255,0.12); overflow: hidden; margin-bottom: 6px; }
+#tc-fill { height: 100%; border-radius: 4px; }
+#tc-left { color: #b9bfca; margin-top: 2px; }
+button.tm-wheel { background: none; border: 0; padding: 0; font-family: inherit; cursor: pointer; }
+.tm-wtxt { display: flex; flex-direction: column; line-height: 1.25; }
+.tm-w-fl .tm-wtxt, .tm-w-rl .tm-wtxt { text-align: right; }
+
+/* ─── Wind ──────────────────────────────────────────────────────── */
+#wind-row { display: flex; align-items: center; gap: 8px; font-size: 0.64rem; color: #fff; }
+#wind-row[hidden] { display: none; }
+#wind-arrow { display: inline-block; font-size: 1.1rem; line-height: 1; color: #7fc4ff; }
+.chip-wind { border-color: var(--c-airflow); color: #12315f; background: color-mix(in srgb, var(--c-airflow) 30%, rgba(255,255,255,0.6)); }
+#wind-slider, #wind-dir-slider { width: 100%; accent-color: var(--c-airflow); }
+
+@media (min-width: 641px) and (max-width: 900px) {
+  .mode-btn { padding: 9px 2px; font-size: 0.68rem; letter-spacing: 0; }
+}
+/* Landscape phone: pedals in the corners, speed between them, cue on top. */
+@media (min-width: 641px) and (max-height: 560px) and (pointer: coarse) {
+  body.mode-drive #telemetry, body.mode-drive #turn-counter-wrap, body.mode-drive #car-badge-name { display: none; }
+  body.mode-drive #circuit-hud { left: 16px; top: 62px; }
+  body.mode-drive #circuit-hud .ch-t:nth-child(4) { display: none; }
+  body.mode-drive #hud { left: calc((100vw - var(--panel-w)) / 2); right: auto; bottom: 24px; transform: translateX(-50%); gap: 10px; padding: 8px 12px; }
+  body.mode-drive #rpm-bar { width: 64px; }
+  body.mode-drive #drive-cue { top: 56px; bottom: auto; left: calc((100vw - var(--panel-w)) / 2 + 100px); }
+  .pad-left  { flex-direction: row-reverse; align-items: flex-end; }
+  .pad-right { flex-direction: row; align-items: flex-end; }
+}
+@media (max-width: 640px) {
+  /* The circuit card already names the track; leave the room to the others. */
+  .chip { white-space: nowrap; }
+  .chip-track { display: none; }
+  #drive-cue { bottom: 144px; padding: 6px 12px; }
+  .pad-col { bottom: 210px; }
+  .pad-left  { left: 12px; }
+  .pad-right { right: 12px; }
+  body.mode-drive #cfd-legend, body.mode-drive #wake-legend { bottom: 336px; }
 }
 
 /* ── Desktop: hide mobile-only elements ── */

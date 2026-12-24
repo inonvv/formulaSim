@@ -8,6 +8,7 @@
  */
 import { G, getVehicleParams, topSpeed } from './vehicle-model.js';
 import { sideSplit } from './flow-asymmetry.js';
+import { lifeColor } from './tire-life.js';
 
 const WHEELS = ['FL', 'FR', 'RL', 'RR'];
 const clamp01 = (v) => Math.min(1, Math.max(0, v));
@@ -37,7 +38,7 @@ export function ggScale(type) {
 }
 
 /** Pure view-model: everything the HUD shows, as strings and 0..1 fractions. */
-export function telemetryView(vs, type, setup) {
+export function telemetryView(vs, type, setup, tires = null) {
   const p = getVehicleParams(type);
   const aero = vs?.aero;
   const W = p.mass * G;
@@ -56,6 +57,8 @@ export function telemetryView(vs, type, setup) {
       usage: u,
       color: usageColor(u),
       lifted: loads[k] <= 0 && (vs?.v ?? 0) > 1,
+      life: `${Math.round((1 - (tires?.wear[k] ?? 0)) * 100)}%`,
+      lifeColor: lifeColor(tires?.wear[k] ?? 0),
     };
   }
   const flags = [];
@@ -111,7 +114,7 @@ export function createTelemetryHud(doc = document) {
     thr: $('tm-thr'), brk: $('tm-brk'), flags: $('tm-flags'), vmax: $('tm-vmax'),
   };
   const wheelEls = {};
-  for (const k of WHEELS) wheelEls[k] = { fill: $(`tm-w-${k}`), val: $(`tm-wv-${k}`) };
+  for (const k of WHEELS) wheelEls[k] = { fill: $(`tm-w-${k}`), val: $(`tm-wv-${k}`), life: $(`tm-wl-${k}`) };
   const last = new Map();
   const set = (node, key, v, apply) => {
     if (!node || last.get(key) === v) return;
@@ -151,7 +154,12 @@ export function createTelemetryHud(doc = document) {
       text(el.ride, 'ride', view.ride);       text(el.rides, 'rides', view.rideSub);
       text(el.lat, 'lat', view.latG);         text(el.lon, 'lon', view.longG);
       text(el.ggs, 'ggs', `${view.ggScale} g`);
-      for (const k of WHEELS) text(wheelEls[k].val, `wv${k}`, view.wheels[k].kN);
+      for (const k of WHEELS) {
+        const w = view.wheels[k];
+        text(wheelEls[k].val, `wv${k}`, w.kN);
+        set(wheelEls[k].life, `wl${k}`, `${w.life}|${w.lifeColor}`,
+          (n, v) => { const [t, c] = v.split('|'); n.textContent = t; n.style.color = c; });
+      }
       set(el.flags, 'flags', view.flags.join('|'), (n, v) => {
         n.innerHTML = '';
         for (const f of v ? v.split('|') : []) {

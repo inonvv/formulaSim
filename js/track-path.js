@@ -74,11 +74,18 @@ export class TrackPath {
     this._lapDist = 0;        // total metres driven on the circuit
     this._lapStart = 0;       // lap distance where the car joined the circuit
     this._h0 = 0;             // circuit elevation at track-space s = 0
+    this._thetaBase = 0;      // heading dropped by rebases (test-track bearing)
+    this.lookahead = TURN_CFG.LOOKAHEAD;   // m — how far ahead new turns appear
   }
 
   get pose() { return this._car; }
 
   get circuit() { return this._circuit; }
+
+  /** Compass bearing of the car [rad], clockwise from north. The test track starts north. */
+  get bearing() {
+    return this._circuit ? this._circuit.bearingAt(this.lapS) : -(this._thetaBase + this._car.theta);
+  }
 
   /** Lap distance of the car in [0, circuit.length) — 0 off-circuit. */
   get lapS() {
@@ -103,6 +110,7 @@ export class TrackPath {
     this._lapStart = this._lapOffset;   // where on the lap the car joined
     this._h0 = circuit ? circuit.elevationAt(this._lapOffset) : 0;
     this._lapDist = 0;
+    this._thetaBase = 0;
     this.turns = [];
     this._gapTimer = 0;
     this._knots = [{ s: 0, x: 0, z: 0, theta: 0 }];
@@ -292,7 +300,7 @@ export class TrackPath {
         ? this.turns[this.turns.length - 1].s1
         : 0;
       const mode = TURN_MODES[this._turnMode];
-      const s0 = Math.max(genEnd, this._car.s + TURN_CFG.LOOKAHEAD);
+      const s0 = Math.max(genEnd, this._car.s + this.lookahead);
       const dur = this._uniform(mode.durMin, mode.durMax);
       const dir = mode.altDir && this._lastDir !== 0
         ? -this._lastDir
@@ -349,6 +357,7 @@ export class TrackPath {
       this._lapOffset = this._circuit.wrap(this._lapOffset + sc);
       this._h0 = this._circuit.elevationAt(this._lapOffset);   // heights re-root with s
     }
+    this._thetaBase += tc;
     const seed = remap(this._car);
     this._knots = [{ s: 0, x: seed.x, z: seed.z, theta: seed.theta }];
     this._knotsBack = [];
