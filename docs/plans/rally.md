@@ -1,10 +1,10 @@
-# Rally: Lancia Stratos + Mitsubishi Lancer Evo IV (first idea: Ouninpohja; now: closed lap)
+# Rally: Lancia Stratos + Mitsubishi Lancer Evo IV at Höljes
 
 Status: PLAN ONLY (2026-12-24). No code written. Cars and track chosen by the user.
 Base branch: `drive-wind-tyres` (local, on top of `render-quality`). Work on a new branch `rally`.
 Tests first for every step. Read CLAUDE.md "Lessons Learned" before ground or sound work.
 
-## UPDATE: the user wants a CLOSED lap. Proposed track: Höljes (Sweden), not confirmed yet
+## CONFIRMED TRACK: Höljes (Sweden), a closed lap
 Rallycross circuit, mixed asphalt and gravel, in a forest, with a famous jump.
 - Road shape: OpenStreetMap, saved in `data/holjes-osm.json` ("© OpenStreetMap contributors", ODbL).
   Every piece is tagged asphalt or gravel. `data/osm-loop.py` joins them into closed laps:
@@ -13,7 +13,7 @@ Rallycross circuit, mixed asphalt and gravel, in a forest, with a famous jump.
 - Not found: road width and heights. OSM has only 86 points: smooth them before use.
 - Second choice: Lohéac (France), 1080 m, 61 % dirt in OSM, no forest feel checked.
 
-What changes in the plan below if Höljes is confirmed:
+What this changes in the steps below (they were written for Ouninpohja):
 - **Step 2 (open stage) is not needed.** The closed-lap code stays as it is. The O(N²) risk is gone.
 - Step 3: use the saved shape. Heights are an estimate; say so in the data file.
 - Step 4: the surface changes ALONG the lap. `surfaceAt(s)` must set grip, texture, dust and sound,
@@ -23,8 +23,63 @@ What changes in the plan below if Höljes is confirmed:
 - The lap folds inside 286 x 414 m: use `sideRoomAt` / `clearanceAt` for all trees and banks.
 - Decision 1 below (stage length) is void.
 
+## Conditions: what the user can change and meet (user request, 2026-12-24)
+User words: more or less mud, more or less gravel, more variation of what a rally track can offer.
+
+### Controls: a RALLY SURFACE group, shown only on a rally track
+| Control | Range | Meaning |
+|---|---|---|
+| GRAVEL | 0 to 100 % | loose stones on the road: hard and swept, up to deep and loose |
+| MUD | 0 to 100 % | dry, damp, sticky, deep with ruts |
+| ROAD MIX | REAL / ALL GRAVEL | the real asphalt and gravel pieces, or the whole lap loose |
+| SEASON | SUMMER / WINTER | winter = snow and ice patches, white forest |
+| ROUGHNESS | 0 to 100 % | bumps, ruts and washboard |
+| Quick picks | DRY, WET, MUD BATH, WINTER | set all of the above in one tap |
+Rain stays the separate weather control. Rain on gravel gives less dust and slowly more mud (up to a
+limit the slider still shows). ALL GRAVEL is not the real track: label it.
+
+### One surface model (new pure module `js/rally-surface.js`)
+`surfaceAt(s, lateral, conditions)` returns `{ kind, grip, drag, rough, spray, wear }`. Physics, lap solver,
+picture, dust, sound and HUD all read this one result, so the scene cannot differ from the controls.
+Start values, ESTIMATES to tune by driving:
+| Surface | Grip x dry asphalt | Extra drag m/s² | Thrown up | Tyre wear |
+|---|---|---|---|---|
+| Asphalt, clean | 1.00 | 0 | none | 1.0 |
+| Asphalt, stones on it | 0.80 | 0.1 | few stones | 1.1 |
+| Gravel, hard | 0.70 | 0.2 | dust | 1.3 |
+| Gravel, deep and loose | 0.52 | 0.9 | dust, stones | 1.6 |
+| Mud, damp | 0.50 | 0.6 | small clods | 0.6 |
+| Mud, deep | 0.35 | 1.8 | clods, brown spray | 0.5 |
+| Snow, packed | 0.35 | 0.4 | snow powder | 0.3 |
+| Ice patch | 0.15 | 0 | none | 0.1 |
+Rules to test: grip never rises with more mud; every car can pull away at every setting, in rain too
+(rear-drive on deep mud is the hard case); neutral conditions leave Spa and the test track bit-identical.
+
+### Things to meet on a lap (fixed places, same every lap, so they can be learned)
+- Puddles in the low spots: splash, a tug to one side, short grip loss. Grow with rain and mud.
+- Ruts in the slow gravel turns; washboard before the braking points; a stone patch on the asphalt exit.
+- Mud carried onto the asphalt after each gravel piece: grip returns over the next 30 to 50 m.
+- A swept line: each lap clears stones from the driven line, so running wide costs more. Reset clears it.
+- The jump, the crest before turn 1, the banked Velodrome turn.
+- Ice patches in the shade (winter only). Each place appears in the corner cue, such as "Mud in 80 m".
+Later, if wanted: tyre choice (asphalt, gravel, mud, studs), night with lamps, fog, a dirty car body,
+other cars' dust, the joker lap.
+
+### Build order for this part (goes between steps 4 and 9 of the list below)
+A. `rally-surface.js` with tests (M). B. Grip and drag per metre in `vehicle-model` input, `solveLap` and the
+   drive cue (M). C. GRAVEL and MUD sliders, road colour and texture blend (M). D. Dust, stones, clods from
+   the existing particle pools, with a size limit for phones (M). E. Puddles, ruts, carried mud, swept line (L).
+F. ROUGHNESS: wheel and body shake, light load changes (M). G. WINTER (M). H. Quick picks and phone layout (S).
+First release: A to D. Then E and F. Then G and H.
+
+### Risks
+- A slider drag must not re-solve the lap every frame: use the existing delay (`_lapPlanDueAt`).
+- The ground is bright by design: mud and wet gravel need much darker colours. Judge by screenshot.
+- Dust can hide the car (seen before with the airflow haze). Test from the side and chase cameras.
+- F1 has 35 mm ride height: ruts and stones must bottom it out, not break the model.
+
 ## Open decisions (ask the user once, before step 1)
-1. Stage length: the real stage is about 24 km (two runs in 2025). Recommended first
+1. VOID with Höljes. Stage length: the real stage is about 24 km (two runs in 2025). Recommended first
    version: one 5 to 6 km section with the famous jumps, full stage later.
 2. May the rally cars run on Spa, and the F1 cars on gravel? Recommended: allow all.
    F1 on gravel is slow and bottoms out, which teaches something.
@@ -91,7 +146,7 @@ Closed bodies: start from the GT entries, not from F1.
 10. **Verify (M).** Unit tests, `verify-lap-sweep` adapted to an open stage, screenshots from all cameras
     along the stage and at every jump, phone layout with six car buttons, 60 fps against today's build.
 
-Smallest useful release: steps 1 to 6 with the 5 to 6 km section. Jumps and dust follow.
+Smallest useful release: steps 1 and 3 to 6 at Höljes, plus parts A to D of the conditions. The jump follows.
 
 ## Risks
 - Crests hide the road: the 160 m row window and the far-ground drop must hold on real crests.
