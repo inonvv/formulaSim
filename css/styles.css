@@ -1130,7 +1130,7 @@ button:focus-visible, input:focus-visible {
 /* ─── Circuit HUD (bottom-left): minimap + lap timing ────────────── */
 #panel-body #section-track.collapsed-arcade { display: none; }
 .track-btn { flex: 1; }
-.track-btn.active[data-track="spa"] {
+.track-btn.active {
   background: color-mix(in srgb, var(--c-aero) 16%, transparent);
   border-color: var(--c-aero);
   color: #b6f3ec;

@@ -3,9 +3,8 @@
 Written 2026-12-24. Full technical plan: `docs/plans/rally.md`. Read it before any code.
 
 ## State
-- Branch `drive-wind-tyres`, local only, nothing pushed (GitHub login expired). It holds DRIVE mode, wind,
-  tyre life (user tested them: "features look nice") and the rally plan. 1065 tests passed.
-- No rally code exists. Start on a new branch `rally` from `drive-wind-tyres`.
+- DRIVE mode, wind, tyre life and the rally plan went to `main` on 2026-12-25. 1067 tests passed.
+- No rally code exists. Start on a new branch `rally` from `main`.
 - Confirmed by the user: cars Lancia Stratos and Mitsubishi Lancer Evo IV; track Höljes (closed lap).
 - Road shape saved: `docs/plans/data/holjes-osm.json` (OpenStreetMap, credit needed).
 - The user turned on the reply style `/asd-ste100` in this session (short, plain bullets).
@@ -42,6 +41,5 @@ Written 2026-12-24. Full technical plan: `docs/plans/rally.md`. Read it before a
 
 ## Waiting for the user
 - Can all cars use all tracks? Recommended: yes. If there is no answer, use yes and say so.
-- GitHub login: `gh auth login -h github.com`. Then push the branch; merge to `main` only when the user says so,
-  because it deploys the live site.
+- Merge to `main` only when the user says so, because it deploys the live site.
 - `start the rally build` means: begin with step 1 of `docs/plans/rally.md` (the guard test), then build order 1.
