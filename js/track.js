@@ -342,6 +342,30 @@ function makeGravelTexture() {
   }, true);
 }
 
+/* Loose road: packed base with stones and two worn wheel tracks. Neutral
+ * brown-grey; setSurface() tints it from dust to mud. One tile = 1.67 m. */
+function makeLooseTexture() {
+  return canvasTex(512, 512, (ctx) => {
+    ctx.fillStyle = '#a89c8c';
+    ctx.fillRect(0, 0, 512, 512);
+    for (let i = 0; i < 160; i++) {
+      const v = Math.random() < 0.5 ? 110 : 190;
+      ctx.fillStyle = `rgba(${v},${v - 8},${v - 18},0.10)`;
+      ctx.beginPath();
+      ctx.arc(Math.random() * 512, Math.random() * 512, 14 + Math.random() * 46, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    for (let i = 0; i < 6500; i++) {
+      const v = 95 + Math.floor(Math.random() * 125), r = 0.7 + Math.random() * Math.random() * 3.4;
+      const x = Math.random() * 512, y = Math.random() * 512;
+      ctx.fillStyle = 'rgba(40,32,26,0.35)';
+      ctx.fillRect(x + r * 0.4, y + r * 0.5, r * 1.5, r * 1.3);
+      ctx.fillStyle = `rgb(${v},${v - 6},${v - 14})`;
+      ctx.fillRect(x, y, r * 1.5, r * 1.3);
+    }
+  }, true);
+}
+
 /* Rows of spectators: dark tiers with a scatter of bright shirts. */
 function makeCrowdTexture() {
   return canvasTex(256, 128, (ctx, w, h) => {
@@ -469,7 +493,21 @@ export function buildTrack() {
   const grassTex  = makeGrassTexture();
   const gravelTex = makeGravelTexture();
   const groundTex = makeAsphaltTexture();
-  const strips = [makeStrip(groundTex, { envMapIntensity: 0.4 }, (row) => [row.c - row.L.a, row.c + row.R.a, 0, 0])];
+  // Road: asphalt and loose surface lie side by side along the lap. Where the
+  // surface changes, asphalt narrows to the left edge while the loose strip
+  // opens from the right one: the two triangles share an edge, no overlap.
+  const looseTex = makeLooseTexture();
+  const looseMat = { roughness: 1, metalness: 0, envMapIntensity: 0.1, color: 0xffffff };
+  const looseStrip = makeStrip(looseTex, looseMat, (row) => {
+    const l = row.c - row.L.a, r = row.c + row.R.a;
+    return row.loose ? [l, r, 0, 0] : [r, r, 0, 0];
+  });
+  const strips = [makeStrip(groundTex, { envMapIntensity: 0.4 }, (row) => {
+    const l = row.c - row.L.a, r = row.c + row.R.a;
+    return row.loose ? [l, l, 0, 0] : [l, r, 0, 0];
+  }), looseStrip];
+  let looseAt = null;               // (lapS) => boolean, rally tracks only
+  const isLoose = (path, s) => !!looseAt && looseAt(path.lapAt(s));
   for (const side of [-1, 1]) {
     const S = side < 0 ? 'L' : 'R';
     const at = (row, v) => row.c + side * v;
@@ -486,7 +524,7 @@ export function buildTrack() {
   }
   for (const st of strips) grp.add(st.mesh);
 
-  const _row = { c: 0, L: null, R: null };
+  const _row = { c: 0, L: null, R: null, loose: false };
   const pitOn = (path, lap, side) => {
     for (const p of scenery.pitlanes) {
       if (p.side === side && inLapRange(lap, p.from, p.to, lapLen(path))) return p;
@@ -508,6 +546,7 @@ export function buildTrack() {
       const near = layout.circuit ? cornerKappa(path, s) : 0;
       const lap = path.lapAt(s);
       _row.c = c;
+      _row.loose = !!looseAt && looseAt(lap);
       for (const side of [-1, 1]) {
         const room = path.sideRoomAt(s, side);
         _row[side < 0 ? 'L' : 'R'] = rowSide(layout, side, {
@@ -570,8 +609,8 @@ export function buildTrack() {
       spacing: 4, version,
       build: () => { const m = new THREE.Mesh(edgeGeo, dashMat); m.visible = false; grp.add(m); return m; },
       place: (m, k, path) => {
-        m.visible = !!layout.circuit;
-        if (layout.circuit) placeRow(m, k, 4, side * layout.edgeLineX, SURFACE_Y + 0.008, path);
+        m.visible = !!layout.circuit && !isLoose(path, k * 4);
+        if (m.visible) placeRow(m, k, 4, side * layout.edgeLineX, SURFACE_Y + 0.008, path);
       },
     }));
   }
@@ -587,7 +626,7 @@ export function buildTrack() {
       spacing: 0.6, version,
       build: () => { const m = new THREE.Mesh(rumbleGeo, rumbleRed); grp.add(m); return m; },
       place: (m, k, path) => {
-        m.visible = kerbVisible(layout, layout.circuit ? cornerKappa(path, k * 0.6) : 0);
+        m.visible = kerbVisible(layout, layout.circuit ? cornerKappa(path, k * 0.6) : 0) && !isLoose(path, k * 0.6);
         if (!m.visible) return;
         m.material = k % 2 === 0 ? rumbleRed : rumbleWhite;
         placeRow(m, k, 0.6, side * layout.rumbleX, SURFACE_Y + 0.009, path);
@@ -715,7 +754,7 @@ export function buildTrack() {
           const lap = path.lapAt(s);
           const hide = insideBlocked(cornerKappa(path, s), t.lateral)
             || treeBlocked(scenery.keepOut, lap, t.lateral, L)
-            || path.circuit.clearanceAt(lap, t.lateral) < 18;
+            || path.circuit.clearanceAt(lap, t.lateral, layout.rally ? 60 : 150) < (layout.rally ? 14 : 18);
           if (hide) {
             conifers.setMatrixAt(idx, _zero); leafies.setMatrixAt(idx, _zero); trunks.setMatrixAt(idx, _zero);
             continue;
@@ -819,7 +858,7 @@ export function buildTrack() {
     },
     hoarding(it) {
       const WORDS = [['FORMULASIM', '#c62828', '#ffffff'], ['APEX', '#0d47a1', '#ffffff'], ['DOWNFORCE', '#f9a825', '#111111'],
-        ['GRIP', '#1b5e20', '#ffffff'], ['SLIPSTREAM', '#eceff1', '#111111'], ['7.0 KM', '#111111', '#ffffff']];
+        ['GRIP', '#1b5e20', '#ffffff'], ['SLIPSTREAM', '#eceff1', '#111111'], ['FLAT OUT', '#111111', '#ffffff']];
       const [text, bg, fg] = WORDS[it.index % WORDS.length];
       const g = new THREE.Group();
       const m = new THREE.Mesh(new THREE.BoxGeometry(0.12, 1.1, it.len - 0.4),
@@ -968,10 +1007,27 @@ export function buildTrack() {
   function setLayout(name, circuit = null, sceneryDefs = null) {
     layout = LAYOUTS[name] || LAYOUTS.test;
     layoutVer += 1;                                   // every pooled row re-places
+    looseAt = null;
     scenery = (layout.circuit && circuit && sceneryDefs)
       ? expandScenery(sceneryDefs, circuit)
       : { items: [], pitlanes: [], keepOut: [] };
     buildScenery();
+  }
+
+  /**
+   * What the road is made of (rally tracks): `fn(lapS)` says where it is
+   * loose, `cond` {gravel, mud} sets its colour — pale dust when dry, dark
+   * and shiny when it turns to mud.
+   */
+  const dryCol = new THREE.Color(0xb49a78), deepCol = new THREE.Color(0xc9b28e), mudCol = new THREE.Color(0x4b3727);
+  function setSurface(fn, cond = null, mud = 0) {
+    if (looseAt !== fn) layoutVer += 1;               // kerbs and lines re-place
+    looseAt = fn;
+    if (!cond) return;
+    const m = looseStrip.mesh.material;
+    m.color.copy(dryCol).lerp(deepCol, cond.gravel).lerp(mudCol, Math.min(1, mud * 1.25));
+    m.roughness = 1 - 0.18 * mud;           // wetter, but it must not mirror the sky
+    m.envMapIntensity = 0.1;
   }
 
   /* Re-place every out-of-date row + rebuild the ground ribbons. */
@@ -982,5 +1038,5 @@ export function buildTrack() {
     updateScenery(path);
   }
 
-  return { group: grp, groundTex, update, setArcadeProps, setLayout, WINDOW_BEHIND, WINDOW_AHEAD };
+  return { group: grp, groundTex, update, setArcadeProps, setLayout, setSurface, WINDOW_BEHIND, WINDOW_AHEAD };
 }

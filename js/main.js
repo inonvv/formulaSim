@@ -12,7 +12,7 @@ import { RenderPass }      from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { ShaderPass }      from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass }      from 'three/addons/postprocessing/OutputPass.js';
-import { buildCar, getCarMeta, clampToVMax, WHEEL_NAMES, buildSteeringWheel } from './cars.js';
+import { buildCar, getCarMeta, clampToVMax, WHEEL_NAMES, buildSteeringWheel, CLOSED_CARS } from './cars.js';
 import { CAR_MANIFEST } from './car-manifest.js';
 import { createDebugOverlay } from './debug-overlay.js';
 import { buildTrack, buildSkyline, SKYLINE_NEAR_R } from './track.js';
@@ -46,6 +46,9 @@ import { buildCircuit } from './circuit.js';
 import { solveLap } from './lap-sim.js';
 import { createCircuitHud } from './circuit-hud.js';
 import { SPA } from './circuits/spa-data.js';
+import { HOLJES, HOLJES_SCENERY } from './circuits/holjes-data.js';
+import { SLIDE_DEG, buildSurfaceMap, surfaceCue, withSurface } from './rally-surface.js';
+import { DustEffect } from './dust-effect.js';
 import { SPA_SCENERY } from './circuits/spa-scenery.js';
 import {
   createGame, lateralStep, tiltStep, worldOffsetX,
@@ -250,6 +253,10 @@ const state = {
   brakeHeat:  0,          // 0..1 disc temperature proxy driving the brake glow
   // Circuit mode: 'test' = the random-turn test track, 'spa' = a real lap.
   trackId:    'test',
+  // Rally road: how loose, how muddy, and the real mix or gravel everywhere.
+  rally:      { gravel: 0.4, mud: 0, mix: 'real' },
+  surfaceMap: null,       // buildSurfaceMap() for the active circuit/car/conditions (null = all asphalt)
+  slideVis:   0,          // smoothed slide angle on loose ground (rad)
   lapPlan:    null,       // solveLap() result for the active car/setup/grip
   lap:        { time: 0, last: 0, count: 0 },   // running lap clock
   gradeVis:   0,          // smoothed road pitch (rad) applied to the world
@@ -296,17 +303,22 @@ function airKmh() {
   return Math.max(0, state.speed + carWind().head * 3.6);
 }
 
+/** What the road is made of under the car: a rally-surface state, or null on plain asphalt tracks. */
+function surfaceNow() {
+  return state.surfaceMap && state.mode !== 'arcade' ? state.surfaceMap.at(trackPath.lapS) : null;
+}
+
 /** Aero setup plus the running conditions: wind, tyre wear and the surface. */
 function runSetup() {
   if (state.mode === 'arcade') return currentSetup();
   const grips = tireGrips(state.tires);
   if (state.mode === 'drive') for (const k in grips) grips[k] *= SURFACE[state.drive.surface].grip;
-  return { ...currentSetup(), ...carWind(), tireGrip: grips };
+  return withSurface({ ...currentSetup(), ...carWind(), tireGrip: grips }, surfaceNow());
 }
 
 /* Circuits are built on first use (the racing-line solve costs ~50 ms). */
-const CIRCUIT_DEFS = { spa: SPA };
-const CIRCUIT_SCENERY = { spa: SPA_SCENERY };
+const CIRCUIT_DEFS = { spa: SPA, holjes: HOLJES };
+const CIRCUIT_SCENERY = { spa: SPA_SCENERY, holjes: HOLJES_SCENERY };
 const _circuits = {};
 function getCircuit(id) {
   if (!CIRCUIT_DEFS[id]) return null;
@@ -314,6 +326,20 @@ function getCircuit(id) {
 }
 const circuitHud = createCircuitHud(document);
 let _lapPlanDueAt = 0;    // performance.now() after which a stale lap plan is re-solved
+
+/** Rebuild the surface map when the track, car, rain or RALLY SURFACE controls change. */
+let _surfKey = '';
+function syncSurface(type, wet) {
+  const c = trackPath.circuit, r = state.rally;
+  const key = c?.surfaces ? `${c.id}|${type}|${wet}|${r.gravel}|${r.mud}|${r.mix}` : '';
+  if (key === _surfKey) return;
+  _surfKey = key;
+  const map = state.surfaceMap = key ? buildSurfaceMap(c, r, type, wet) : null;
+  const loose = map?.states.find(s => s.kind !== 'asphalt');
+  track.setSurface(map ? (r.mix === 'all' ? LOOSE_ALL : LOOSE_REAL) : null, r, loose?.mud ?? 0);
+}
+const LOOSE_ALL = () => true;
+const LOOSE_REAL = (lap) => trackPath.circuit?.surfaceAt(lap) === 'gravel';
 
 /* Corner-limit memo for the look-ahead driver — valid for one
    (car, setup, grip) combination; cleared whenever any of them changes. */
@@ -332,8 +358,9 @@ let _planStale = false;   // tyres wore on: re-solve, but keep the old plan unti
  */
 function stepVehicleModel(dt) {
   const type  = state.carType;
-  const setup = runSetup();
   const wet   = wetNow();
+  syncSurface(type, wet);
+  const setup = runSetup();
   const vs    = state.vehicle;
   const s0    = trackPath.pose.s;
   const kappa = trackPath.curvatureAt(s0);
@@ -347,7 +374,7 @@ function stepVehicleModel(dt) {
   // The test track has no fixed layout to plan for: drive its corners for the
   // worst case, the wind from behind (least downforce).
   const capSetup = wind.speedKmh > 0 ? { ...planSetup, head: -wind.speedKmh / 3.6, cross: 0 } : planSetup;
-  const key = `${type}|${setup.wing}|${setup.rideHeightMm}|${setup.drs}|${setup.yawDeg}|${wet}|${wind.speedKmh}|${wind.speedKmh > 0 ? wind.fromDeg : 0}`;
+  const key = `${type}|${setup.wing}|${setup.rideHeightMm}|${setup.drs}|${setup.yawDeg}|${wet}|${wind.speedKmh}|${wind.speedKmh > 0 ? wind.fromDeg : 0}|${_surfKey}`;
   const gk = gripKey(state.tires);
   if (gk !== _gripKey) { _gripKey = gk; _capCache.clear(); _planStale = true; }
   if (key !== _capKey) {
@@ -364,7 +391,7 @@ function stepVehicleModel(dt) {
   if (circuit) {
     if ((!state.lapPlan || _planStale) && performance.now() >= _lapPlanDueAt) {
       _planStale = false;
-      state.lapPlan = solveLap(circuit, type, planSetup, wet, wind);
+      state.lapPlan = solveLap(circuit, type, planSetup, wet, wind, state.surfaceMap);
       circuitHud.setLap(state.lapPlan);
     }
     const lapS = trackPath.lapS;
@@ -428,6 +455,8 @@ function updateDriveCue(vs, capV) {
     const name = circuit.cornerAt(trackPath.lapS + next.dist);
     sub = `${name ? `${name} ` : 'Next corner '}${Math.round(next.v * 3.6)} km/h in ${Math.round(next.dist / 10) * 10} m`;
   }
+  const cue = surfaceCue(state.surfaceMap, trackPath.lapS);
+  if (cue) sub = sub ? `${sub} · ${cue}` : cue;
   const key = `${kind}|${main}|${sub}`;
   if (key === _cue.last) return;
   _cue.last = key;
@@ -531,7 +560,11 @@ async function spawnCar(type) {
   // frame without covering the road.
   const cockpitA = grp.userData.measure?.anchors?.cockpit;
   const sw = buildSteeringWheel(type);
-  if (type === 'GT') {
+  if (type !== 'GT' && CLOSED_CARS.has(type)) {
+    const eye = grp.userData.measure.anchors.eye;
+    sw.position.set(eye.x, eye.y - 0.27, eye.z - 0.46);
+    sw.rotation.x = -0.4;
+  } else if (type === 'GT') {
     // LHD: driver's side, deeper dash, steeper column rake.
     sw.position.set((cockpitA?.x ?? 0) - 0.37, (cockpitA?.y ?? 0.60) - 0.28, (cockpitA?.z ?? 0) - 0.55);
     sw.rotation.x = -0.5;
@@ -579,7 +612,11 @@ async function spawnCar(type) {
   // (collectOccupancyMeshes — same manifest-driven list as the SDF); the
   // rectangle patches only render for procedural fallbacks.
   grp.updateMatrixWorld(true);
-  const occMeshes = collectOccupancyMeshes(grp, CAR_MANIFEST[carKey] ?? null);
+  let occMeshes = collectOccupancyMeshes(grp, CAR_MANIFEST[carKey] ?? null);
+  if (type === 'STRATOS' || type === 'EVO') {       // procedural, but one closed skin: paint that
+    occMeshes = [];
+    grp.traverse(o => { if (o.isMesh && o.name?.startsWith('body_')) occMeshes.push(o); });
+  }
   cfd.setBodySurface(occMeshes, grp);
   // P6: cached raycast targets for INFO-mode part hover. F1: the whole car
   // group — its GLB is many small meshes, so full coverage is cheap and the
@@ -598,6 +635,7 @@ async function spawnCar(type) {
   rain.setCarType(type, state.carMeasure);
   vents.setCarType(type, state.carMeasure);
   wake.setCarType(type, state.carMeasure);
+  dust.setCar(state.carMeasure, !!getVehicleParams(type).awd);
 
   // Propagate ground-lift: all effect groups author coords in car-local
   // space (y=0 at ground-contact plane). Shift them onto the world surface
@@ -641,6 +679,9 @@ catch (e) { console.error('[VentEmitterSystem] constructor failed:', e); vents =
 try { wake = new WakeEffect(scene); }
 catch (e) { console.error('[WakeEffect] constructor failed:', e); wake = new EffectStub(); }
 window.__fsim.wake = wake;
+// Rally dust, stones and mud: not a toggle, it follows the road surface.
+const dust = new DustEffect(scene);
+window.__fsim.dust = dust;
 
 /* ── Engine sound (Web Audio synth — engine-audio.js) ───────────────
    NOT an effect: no scene nodes, so no EffectStub fallback. The graph is
@@ -981,7 +1022,8 @@ const CAM_CONFIGS = {
       // old lookAt() kept camera-up world-vertical, so the ±7° body roll
       // rocked the car around a level camera ("tilting like a boat").
       const a = state.carMeasure?.anchors?.cockpit;
-      const cockpitLocal = a
+      const eye = state.carMeasure?.anchors?.eye;          // closed rally cars: inside the cabin
+      const cockpitLocal = eye ? new THREE.Vector3(eye.x, eye.y, eye.z) : a
         ? new THREE.Vector3(a.x, a.y + 0.14, a.z - 0.10)   // eye above headrest, nudged forward
         : new THREE.Vector3(0, 0.69, 0.20);
       const worldPos = cockpitLocal.applyMatrix4(state.carGroup.matrixWorld);
@@ -1255,7 +1297,18 @@ function animateCar(dt) {
   // ─ Aero heave — downforce compresses the springs: the BODY sinks by the
   //   model's dynamic ride-height loss while the tyres stay on the road
   //   (wheels get the opposite offset in their parent's frame).
-  const heave = vs.heaveM || 0;
+  const surf  = surfaceNow();
+  // Rough road: stiff springs hand the bumps to the body, soft ones absorb them.
+  // The wheels follow the road (opposite offset below).
+  let bump = 0, bumpPitch = 0;
+  if (surf?.roughMm && !state.paused) {
+    const stiff = Math.min(1, getVehicleParams(state.carType).wheelRate.front / 300e3);
+    const amp = surf.roughMm / 1000 * (0.12 + 0.38 * stiff) * Math.min(1, speed / 60);
+    const s = trackPath.lapS;
+    bump = amp * (Math.sin(s * 1.9) + 0.7 * Math.sin(s * 3.7 + 1) + 0.4 * Math.sin(s * 7.3 + 2));
+    bumpPitch = amp * 0.35 * (Math.sin(s * 1.9 + 1.2) + 0.6 * Math.sin(s * 4.3));
+  }
+  const heave = (vs.heaveM || 0) + bump;
   const idle  = speed < 5 ? Math.sin(t * 28) * 0.003 : 0;
   state.carGroup.position.y = baseY + idle - heave;
   for (const w of Object.values(state.wheels)) {
@@ -1272,7 +1325,7 @@ function animateCar(dt) {
 
   // ─ Pitch from the model: squat under power, dive under braking, plus the
   //   aero rake change (front and rear springs compress by different amounts).
-  state.carGroup.rotation.x = vs.pitchRad || 0;
+  state.carGroup.rotation.x = (vs.pitchRad || 0) + bumpPitch;
 
   // ─ Turn pose — driven by the path curvature under the car.
   //   Steer the front wheels (YXZ so the spin axle tilts with the steer),
@@ -1283,7 +1336,13 @@ function animateCar(dt) {
   // Time-smooth the visual pose targets (steer/roll/yaw share the same
   // curvature trapezoid — smoothing all three keeps the whole car fluid).
   const steer = steerAngleRad(kappa, state.carMeasure?.wheelbase ?? 3.6);
-  state.steerVis = smoothAngle(state.steerVis, steer, dt);
+  // Loose ground: the tyres work at a slide angle, so the nose points into the
+  // corner and the front wheels steer against it.
+  const slideMax = surf && surf.kind !== 'asphalt' ? SLIDE_DEG[getVehicleParams(state.carType).tyre] * Math.PI / 180 : 0;
+  const latUse = vs.ayMax > 0 ? Math.max(-1, Math.min(1, vs.ay / vs.ayMax)) : 0;
+  state.slideVis = smoothAngle(state.slideVis, slideMax * latUse * Math.abs(latUse) * Math.min(1, mps / 8), dt, 0.3);
+  if (Math.abs(state.slideVis) < 1e-5) state.slideVis = 0;
+  state.steerVis = smoothAngle(state.steerVis, steer - 1.3 * state.slideVis, dt);
   for (const key of ['FL', 'FR', 'wFL', 'wFR']) {
     const w = state.wheels[key];
     if (w) { w.rotation.order = 'YXZ'; w.rotation.y = state.steerVis; }
@@ -1302,7 +1361,7 @@ function animateCar(dt) {
   // can push ω to ~3× MAX_YAW_RATE at top speed.
   const yawRatio = Math.max(-1, Math.min(1, omega / TURN_CFG.MAX_YAW_RATE));
   state.yawVis = smoothAngle(state.yawVis, yawRatio * 0.07, dt);
-  state.carGroup.rotation.y = state.yawVis;
+  state.carGroup.rotation.y = state.yawVis + state.slideVis;
 
   // ─ ARCADE strafe tilt — additive on top of the turn pose, own tau 0.12 s
   //   (tiltStep). Sim mode: targets zero and the sums equal the pure turn
@@ -1312,7 +1371,7 @@ function animateCar(dt) {
   const at = state.arcadeTilt;
   if (state.mode === 'arcade' || at.roll !== 0 || at.yaw !== 0 || at.steer !== 0) {
     state.carGroup.rotation.z = state.rollVis + at.roll;
-    state.carGroup.rotation.y = state.yawVis + at.yaw;
+    state.carGroup.rotation.y = state.yawVis + state.slideVis + at.yaw;
     for (const key of ['FL', 'FR', 'wFL', 'wFR']) {
       const w = state.wheels[key];
       if (w) { w.rotation.order = 'YXZ'; w.rotation.y = state.steerVis + at.steer; }
@@ -1595,6 +1654,11 @@ function animate() {
     try { rain.update(dt, state.time); }    catch (e) { console.error('[rain.update]', e); }
     try { cfd.update(dt, state.time); }     catch (e) { console.error('[cfd.update]', e); }
     try { vents.update(dt); }               catch (e) { console.error('[vents.update]', e); }
+    {
+      const vs = state.vehicle, u = vs.usage;
+      const slip = u ? Math.min(1, Math.max(u.RL, u.RR)) : 0;
+      dust.update(dt, surfaceNow(), vs.v, slip, -vs.v * vs.v * vs.kappa);
+    }
     try { wake.update(dt, state.time); }    catch (e) { console.error('[wake.update]', e); }
   }
 
@@ -1648,7 +1712,7 @@ function animate() {
       lapS: trackPath.lapS,
       lapTime: state.lap.time,
       lastLap: state.lap.last,
-      corner: trackPath.circuit.cornerAt(trackPath.lapS),
+      corner: surfaceCue(state.surfaceMap, trackPath.lapS) || trackPath.circuit.cornerAt(trackPath.lapS),
       lapNumber: state.lap.count + 1,
     }, dt);
   }
@@ -1974,7 +2038,7 @@ function setTrack(id) {
   trackPath.setCircuit(circuit);       // re-roots track space, bumps epoch
   // Roadside follows the track type: narrow road, verges, gravel, forest
   // and the circuit's own scenery — or the wide test-track apron.
-  track.setLayout(circuit ? 'circuit' : 'test', circuit, CIRCUIT_SCENERY[id] ?? null);
+  track.setLayout(circuit ? (circuit.rally ? 'rally' : 'circuit') : 'test', circuit, CIRCUIT_SCENERY[id] ?? null);
   track.update(trackPath);
   freshTires(state.tires);
   state.drive.x = state.drive.vx = 0;
@@ -1998,6 +2062,10 @@ function setTrack(id) {
   // circuit (≈18 % × 160 m ahead), so a descent is never hidden under it.
   skyline.setGroundDrop(circuit ? 45 : 0);
   document.body.classList.toggle('on-circuit', !!circuit);
+  _surfKey = null;                      // setLayout cleared the road surface: apply it again
+  document.getElementById('section-rally').hidden = !circuit?.surfaces;
+  syncSurface(state.carType, wetNow());
+  track.update(trackPath);
   document.querySelectorAll('.track-btn').forEach(b => {
     const on = b.dataset.track === id;
     b.classList.toggle('active', on);
@@ -2011,6 +2079,28 @@ document.querySelectorAll('.track-btn').forEach(btn => {
   btn.addEventListener('click', () => setTrack(btn.dataset.track));
 });
 window.__fsim.setTrack = setTrack;   // verify-script hook
+
+/* ── RALLY SURFACE (rally tracks only) ──────────────────────────── */
+function setRally(patch) {
+  Object.assign(state.rally, patch);
+  const r = state.rally;
+  for (const k of ['gravel', 'mud']) {
+    const pct = Math.round(r[k] * 100);
+    document.getElementById(`${k}-slider`).value = pct;
+    document.getElementById(`${k}-label-val`).textContent = pct;
+  }
+  document.querySelectorAll('.mix-btn').forEach(b => {
+    const on = b.dataset.mix === r.mix;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-pressed', String(on));
+  });
+  document.getElementById('mix-note').hidden = r.mix !== 'all';
+}
+for (const k of ['gravel', 'mud']) {
+  document.getElementById(`${k}-slider`).addEventListener('input', e => setRally({ [k]: Number(e.target.value) / 100 }));
+}
+document.querySelectorAll('.mix-btn').forEach(b => b.addEventListener('click', () => setRally({ mix: b.dataset.mix })));
+window.__fsim.setRally = setRally;
 
 /* ── TURNS frequency ────────────────────────────────────────────── */
 function applyTurnMode(mode) {
@@ -2121,6 +2211,7 @@ playBtn.setAttribute('aria-pressed', 'true');
 
 /* ── Reset ──────────────────────────────────────────────────────── */
 document.getElementById('reset-btn').addEventListener('click', () => {
+  setRally({ gravel: 0.4, mud: 0, mix: 'real' });
   setMode('sim');          // Reset returns to sim-mode defaults (plan Phase A)
   setSpeed(0);
   state.paused = false;

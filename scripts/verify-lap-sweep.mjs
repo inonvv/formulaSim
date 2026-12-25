@@ -11,6 +11,7 @@
  * A control sample well outside the road must NOT look like asphalt on
  * most of the lap, which proves the detector can tell the two apart.
  *
+ *   FSIM_TRACK=spa|holjes, FSIM_START=<m> (run shifted copies in parallel)
  *   npm start   (port 3000)   then   node scripts/verify-lap-sweep.mjs [step]
  */
 import { createRequire } from 'node:module';
@@ -77,6 +78,9 @@ const sample = () => page.evaluate(() => new Promise((resolve) => {
     };
     // Asphalt (and paint on it) is neutral: no channel stands out.
     const neutral = (rgb) => rgb && Math.max(...rgb) - Math.min(...rgb) < 30;
+    // Loose road (rally tracks) is brown: red leads. Grass is green: green leads.
+    const brown = (rgb) => rgb && rgb[0] > rgb[1] + 4 && rgb[1] > rgb[2];
+    const isRoad = (rgb, ds) => (path.circuit.surfaceAt(path.lapS + ds) === 'gravel' ? brown(rgb) : neutral(rgb));
     let road = 0, roadOk = 0, off = 0, offNeutral = 0, blank = 0;
     for (let ds = -40; ds <= 70; ds += 3) {
       if (Math.abs(ds) < 7) continue;                       // the car itself
@@ -85,13 +89,13 @@ const sample = () => page.evaluate(() => new Promise((resolve) => {
         if (!rgb) continue;
         if (rgb[0] + rgb[1] + rgb[2] < 3) blank++;
         road++;
-        if (neutral(rgb)) roadOk++;
+        if (isRoad(rgb, ds)) roadOk++;
       }
       for (const lat of [-8.2, 8.2]) {                      // verge: grass, gravel or pit lane
         const rgb = pixelAt(ds, lat);
         if (!rgb) continue;
         off++;
-        if (neutral(rgb)) offNeutral++;
+        if (isRoad(rgb, ds)) offNeutral++;
       }
     }
     resolve({ road, roadOk, off, offNeutral, blank, lapS: Math.round(path.lapS) });
@@ -99,7 +103,7 @@ const sample = () => page.evaluate(() => new Promise((resolve) => {
 }));
 
 const rows = [];
-for (let s = 0; s < length; s += STEP) {
+for (let s = Number(process.env.FSIM_START || 0); s < length; s += STEP) {
   await page.evaluate((s) => {
     const f = window.__fsim;
     f.trackPath.setCircuit(f.trackPath.circuit, s);
@@ -118,7 +122,7 @@ for (const r of rows) {
   const share = r.road ? r.roadOk / r.road : 0;
   offTotal += r.off; offNeutralTotal += r.offNeutral;
   const ok = r.road >= 40 && share >= MIN_ROAD && r.blank === 0;
-  console.log(`${ok ? 'PASS' : 'FAIL'}  lap ${String(r.s).padStart(4)} m: asphalt at ${(share * 100).toFixed(0)}% of ${r.road} road samples`);
+  console.log(`${ok ? 'PASS' : 'FAIL'}  lap ${String(r.s).padStart(4)} m: road at ${(share * 100).toFixed(0)}% of ${r.road} road samples`);
   if (!ok) fails.push(r.s);
 }
 const offShare = offTotal ? offNeutralTotal / offTotal : 1;

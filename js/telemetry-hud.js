@@ -47,7 +47,7 @@ export function telemetryView(vs, type, setup, tires = null) {
   const loads = vs?.loads ?? { FL: 0, FR: 0, RL: 0, RR: 0 };
   // Bars are scaled to 2.5× the heaviest static corner — room for aero + transfer.
   const full = 2.5 * W * Math.max(p.frontWeight, 1 - p.frontWeight) / 2
-    + (type === 'GT' ? 0 : 0.9 * W);
+    + (ggScale(type) === 3 ? 0 : 0.9 * W);
   const wheels = {};
   for (const k of WHEELS) {
     const u = vs?.usage?.[k] ?? 0;
@@ -64,6 +64,7 @@ export function telemetryView(vs, type, setup, tires = null) {
   const flags = [];
   if (setup?.drs) flags.push('DRS');
   if (aero?.bottoming) flags.push('BOTTOMING');
+  if (vs?.strike > 0.02) flags.push('FLOOR HITS');
   if (vs?.overLimit) flags.push('OVER GRIP');
   else if (vs?.cornerLimited) flags.push('CORNER LIMIT');
   if (WHEELS.some(k => wheels[k].lifted)) flags.push('WHEEL LIFT');

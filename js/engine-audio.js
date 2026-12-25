@@ -84,6 +84,9 @@ export const VOICES = {
   F2: { rough: 0.30, tilt: 6.5, formants: [260, 700, 1600], sub: 1.25, turbo: 0.8, crackle: 0.4 },
   F3: { rough: 0.33, tilt: 6.5, formants: [250, 680, 1500], sub: 1.3,  turbo: 0.0, crackle: 0.5 },
   GT: { rough: 0.38, tilt: 6.5, formants: [210, 560, 1300], sub: 1.4,  turbo: 0.0, crackle: 0.9 },
+  // Rally voices: first guesses, NOT yet chosen by ear.
+  STRATOS: { rough: 0.40, tilt: 7.0, formants: [230, 620, 1500], sub: 1.3, turbo: 0.0, crackle: 0.7 },
+  EVO:     { rough: 0.44, tilt: 5.0, formants: [170, 480, 1150], sub: 1.6, turbo: 1.0, crackle: 1.0 },
 };
 export const HARMONICS = 64;
 const FORMANT_DB = [9, 6, 3];

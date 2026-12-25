@@ -19,6 +19,8 @@ export const LAYOUTS = {
     gravelFrom: 6.1, gravelTo: 12.0,
   },
 };
+// Rallycross: the same road, but no gravel traps, kerbs only on asphalt.
+LAYOUTS.rally = { ...LAYOUTS.circuit, rally: true };
 
 export const KERB_KAPPA   = 1 / 400;   // kerbs appear on anything tighter than R 400
 export const GRAVEL_KAPPA = 1 / 260;   // gravel traps on real corners only
@@ -144,7 +146,7 @@ export function kerbVisible(layout, kappa) {
 
 /** Gravel strip [left, right] relative to the road centre; null = none. */
 export function gravelExtent(layout, kappa) {
-  if (!layout.circuit || Math.abs(kappa) <= GRAVEL_KAPPA) return null;
+  if (!layout.circuit || layout.rally || Math.abs(kappa) <= GRAVEL_KAPPA) return null;
   const side = outsideOf(kappa);
   const a = side * layout.gravelFrom, b = side * layout.gravelTo;
   return a < b ? [a, b] : [b, a];

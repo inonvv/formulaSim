@@ -776,7 +776,7 @@ button:focus-visible, input:focus-visible {
 }
 
 /* ─── Speed + volume sliders ─────────────────────────────────────── */
-#speed-slider, #volume-slider, #rain-slider, #wind-slider, #wind-dir-slider, #section-aero input[type=range] {
+#speed-slider, #volume-slider, #rain-slider, #wind-slider, #wind-dir-slider, #section-aero input[type=range], #section-rally input[type=range] {
   -webkit-appearance: none;
   appearance: none;
   width: 100%;
@@ -789,7 +789,7 @@ button:focus-visible, input:focus-visible {
 
 #rain-slider::-webkit-slider-thumb,
 #speed-slider::-webkit-slider-thumb, #volume-slider::-webkit-slider-thumb,
-#section-aero input[type=range]::-webkit-slider-thumb {
+#section-aero input[type=range]::-webkit-slider-thumb, #section-rally input[type=range]::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
   width: 16px; height: 16px;
@@ -983,7 +983,7 @@ button:focus-visible, input:focus-visible {
 
 /* ─── Aero setup controls ────────────────────────────────────────── */
 #panel-body #section-aero.collapsed-arcade { display: none; }
-#section-aero input[type=range]::-webkit-slider-thumb { background: var(--c-aero); box-shadow: var(--glow) color-mix(in srgb, var(--c-aero) 70%, transparent); }
+#section-aero input[type=range]::-webkit-slider-thumb, #section-rally input[type=range]::-webkit-slider-thumb { background: var(--c-aero); box-shadow: var(--glow) color-mix(in srgb, var(--c-aero) 70%, transparent); }
 #section-aero input[type=range]::-moz-range-thumb { background: var(--c-aero); box-shadow: var(--glow) color-mix(in srgb, var(--c-aero) 70%, transparent); }
 .range-ends {
   display: flex;
@@ -1130,6 +1130,8 @@ button:focus-visible, input:focus-visible {
 /* ─── Circuit HUD (bottom-left): minimap + lap timing ────────────── */
 #panel-body #section-track.collapsed-arcade { display: none; }
 .track-btn { flex: 1; }
+#section-rally .ctrl-note a { color: inherit; }
+#car-btns { display: grid; grid-template-columns: repeat(3, 1fr); }
 .track-btn.active {
   background: color-mix(in srgb, var(--c-aero) 16%, transparent);
   border-color: var(--c-aero);
@@ -1394,7 +1396,7 @@ button:focus-visible, input:focus-visible {
 body.mode-drive #panel-body #section-speed,
 body.mode-drive .tab-btn[data-section="section-speed"] { display: none; }
 .ctrl-note { font-size: 0.68rem; line-height: 1.4; color: var(--dim); }
-.gear-btn.active, .wear-btn.active {
+.gear-btn.active, .wear-btn.active, .mix-btn.active {
   background: color-mix(in srgb, var(--c-aero) 20%, transparent);
   border-color: var(--c-aero);
   color: #fff;

@@ -417,6 +417,10 @@ const CAR_AERO = {
   },
 };
 
+// Rally cars: closed bodies, so they start from the GT picture at their own size.
+CAR_AERO.STRATOS = { ...CAR_AERO.GT, halfW: 0.88, halfL: 1.86, halfH: 0.56 };
+CAR_AERO.EVO     = { ...CAR_AERO.GT, halfW: 0.89, halfL: 2.17, halfH: 0.71 };
+
 function getProfile(type) { return CAR_AERO[type] || CAR_AERO.F1; }
 
 /**
@@ -1734,6 +1738,8 @@ const RAIN_POS = {
   F2: { sprayX: 0.74, sprayZ: 1.48, roosterX: 0.81, roosterZ: 1.63 },
   F3: { sprayX: 0.66, sprayZ: 1.35, roosterX: 0.73, roosterZ: 1.50 },
   GT: { sprayX: 0.85, sprayZ: 1.55, roosterX: 0.93, roosterZ: 1.72 },
+  STRATOS: { sprayX: 0.79, sprayZ: 1.08, roosterX: 0.86, roosterZ: 1.24 },
+  EVO:     { sprayX: 0.79, sprayZ: 1.24, roosterX: 0.86, roosterZ: 1.40 },
 };
 
 /* Ground-splash lifetime (s) — a drop hitting the road kicks up a short
@@ -1745,7 +1751,7 @@ const SPLASH_LIFE = 0.25;
  * splash pool, tire spray and rooster tails so all three read as the same
  * water. `uOpacity` is a global multiplier (driven per-frame by speedFactor
  * for spray/rooster; fixed 1.0 for splashes whose fade bakes in 0.5). */
-function _makeMistMaterial(colorHex, baseOpacity) {
+export function _makeMistMaterial(colorHex, baseOpacity) {
   return new THREE.ShaderMaterial({
     uniforms: {
       uColor:   { value: new THREE.Color(colorHex) },

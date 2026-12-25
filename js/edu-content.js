@@ -46,6 +46,18 @@ const TYPE_OVERRIDES = {
 
 /* Anchor key → part id. Unlisted anchors (fender vents, bodyShell, …) are
  * skipped by the nearest-anchor search. */
+TYPE_OVERRIDES.STRATOS = {
+  ...TYPE_OVERRIDES.GT,
+  frontWing: 'Front lip — a small blade under the nose. A rally car needs ground clearance more than downforce.',
+  floor: 'Floor — rides about 150 mm above the road, so stones and ruts pass under it. An F1 floor sits at 35 mm.',
+  wheels: 'Gravel tyres — open blocks dig through loose stones to the hard ground. Only the rear pair is driven, so the car slides out of corners.',
+};
+TYPE_OVERRIDES.EVO = {
+  ...TYPE_OVERRIDES.STRATOS,
+  floor: 'Floor — rides about 160 mm above the road, so stones and ruts pass under it. An F1 floor sits at 35 mm.',
+  wheels: 'Gravel tyres — open blocks dig through loose stones to the hard ground. All four are driven, so the car pulls itself out of corners.',
+};
+
 export const ANCHOR_TO_PART = {
   frontWing:       'frontWing',
   rearWing:        'rearWing',

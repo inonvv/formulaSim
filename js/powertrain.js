@@ -25,6 +25,13 @@ export const POWERTRAIN = {
   // 4.0 flat-six naturally aspirated, 7-speed PDK, 9000 rpm.
   GT: { cyl: 6, idle: 950, shift: 8800, limit: 9000, launch: 4500,
         vGear: [76, 119, 160, 202, 246, 290, 332] },
+  // Lancia Stratos Gr.4: 2.4 V6, 5-speed. Steps from the published ratios
+  // (3.143 2.24 1.762 1.417 1.154), top speed estimated for rally gearing.
+  STRATOS: { cyl: 6, idle: 1100, shift: 7800, limit: 8300, launch: 5000,
+        vGear: [79, 111, 141, 175, 215] },
+  // Lancer Evo IV Gr.A: 2.0 turbo four, 5-speed. Gear speeds are estimates.
+  EVO: { cyl: 4, idle: 1200, shift: 6500, limit: 7200, launch: 4800,
+        vGear: [66, 98, 131, 166, 205] },
 };
 
 export function getPowertrain(type) {

@@ -10,6 +10,7 @@
  * The lap is periodic, so the passes run twice around to converge the
  * start/finish speed. Gradient adds −g·grade to the longitudinal balance.
  */
+import { withSurface } from './rally-surface.js';
 import { BUCKETS, headingBucket, relativeWind } from './wind.js';
 import {
   G, cornerSpeedLimit, longAccel, maxLateralAccel, topSpeed,
@@ -21,17 +22,22 @@ const V_MIN = 8;   // m/s floor — keeps Σds/v finite through a hairpin apex
  * @returns {{v:Float64Array, vLim:Float64Array, step:number, length:number,
  *            lapTime:number, vMax:number, vMin:number, vAt:(s:number)=>number}}
  */
-export function solveLap(circuit, type, setup, wet = false, wind = null) {
+export function solveLap(circuit, type, setup, wet = false, wind = null, surface = null) {
   const N = circuit.count;
   const ds = circuit.step;
   // Wind: the lap is cut into heading sectors, each with its own air speed
   // and yaw. Without wind there is one sector and nothing else changes.
+  const vFloor = surface ? 1.5 : V_MIN;   // deep mud is slower than any asphalt hairpin
   const windy = wind?.speedKmh > 0;
-  const sector = new Uint8Array(N);
+  // Surface: every wind sector exists once per road surface (rally tracks).
+  const nS = surface ? surface.states.length : 1;
+  const sector = new Uint16Array(N);
   if (windy) for (let i = 0; i < N; i++) sector[i] = headingBucket(circuit.bearingAt(i * ds));
-  const setups = windy
+  if (surface) for (let i = 0; i < N; i++) sector[i] = sector[i] * nS + surface.index[i];
+  const windSetups = windy
     ? Array.from({ length: BUCKETS }, (_, b) => ({ ...setup, ...relativeWind(wind, b * 2 * Math.PI / BUCKETS) }))
     : [setup];
+  const setups = surface ? windSetups.flatMap(w => surface.states.map(st => withSurface(w, st))) : windSetups;
   const vCeil = setups.map(s => Math.min(110, topSpeed(type, s)));
   const SECT = 1e6;   // memo-key stride between sectors
 
@@ -48,7 +54,7 @@ export function solveLap(circuit, type, setup, wet = false, wind = null) {
       vl = key === 0 ? vCeil[b] : Math.min(vCeil[b], cornerSpeedLimit(type, setups[b], key / 4000, wet));
       memo.set(key + b * SECT, vl);
     }
-    vLim[i] = Math.max(V_MIN, vl);
+    vLim[i] = Math.max(vFloor, vl);
     grade[i] = circuit.gradeAt(i * ds);
   }
 
@@ -84,14 +90,14 @@ export function solveLap(circuit, type, setup, wet = false, wind = null) {
     for (let j = 0; j < N; j++) {
       const i = j, nx = (j + 1) % N;
       const a = accel(v[i], sector[i]) * longShare(v[i], i) - G * grade[i];
-      const vn = Math.sqrt(Math.max(V_MIN * V_MIN, v[i] * v[i] + 2 * a * ds));
-      if (vn < v[nx]) v[nx] = Math.max(V_MIN, vn);
+      const vn = Math.sqrt(Math.max(vFloor * vFloor, v[i] * v[i] + 2 * a * ds));
+      if (vn < v[nx]) v[nx] = Math.max(vFloor, vn);
     }
     // 3 — backward (braking)
     for (let j = N - 1; j >= 0; j--) {
       const i = j, nx = (j + 1) % N;
       const a = brake(v[nx], sector[nx]) * longShare(v[nx], nx) + G * grade[i];
-      const vp = Math.sqrt(Math.max(V_MIN * V_MIN, v[nx] * v[nx] + 2 * Math.max(a, 0.5) * ds));
+      const vp = Math.sqrt(Math.max(vFloor * vFloor, v[nx] * v[nx] + 2 * Math.max(a, 0.5) * ds));
       if (vp < v[i]) v[i] = vp;
     }
   }

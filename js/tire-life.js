@@ -16,7 +16,7 @@ export const WHEELS = ['FL', 'FR', 'RL', 'RR'];
 export const WEAR_RATES = { off: 0, real: 1, fast: 10 };
 
 /** Wear per metre at full grip use and static load. */
-const WEAR_PER_M = { F1: 0.85e-5, F2: 1.12e-5, F3: 1.3e-5, GT: 1.08e-5 };
+export const WEAR_PER_M = { F1: 0.85e-5, F2: 1.12e-5, F3: 1.3e-5, GT: 1.08e-5, STRATOS: 1.4e-5, EVO: 1.4e-5 };
 const SLIDE_FACTOR = 4;    // over the grip limit the tread is torn, not rolled
 
 const CLIFF = 0.7;         // wear at which grip starts to fall quickly
