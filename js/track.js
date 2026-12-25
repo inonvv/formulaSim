@@ -17,7 +17,7 @@ import {
   rowPose, rowWindow, poolSize, poolIndex,
   WINDOW_BEHIND, WINDOW_AHEAD,
 } from './track-path.js';
-import { HORIZON_COLOR } from './scene-config.js';
+import { HORIZON_COLOR, OVERCAST_RGB } from './scene-config.js';
 import {
   LAYOUTS, TREES, rowSide, groundOffset, cornerKappa, insideBlocked, kerbVisible, gravelExtent, tyresVisible,
   treeSpec, inLapRange, expandScenery, treeBlocked, barrierBlocked,
@@ -35,7 +35,7 @@ function makeAsphaltTexture() {
   const ctx = canvas.getContext('2d');
 
   // Dark grey base
-  ctx.fillStyle = '#1c1c1c';
+  ctx.fillStyle = '#424244';
   ctx.fillRect(0, 0, 512, 512);
 
   // 9000 random aggregate dots
@@ -43,7 +43,7 @@ function makeAsphaltTexture() {
     const x  = Math.random() * 512;
     const y  = Math.random() * 512;
     const r  = Math.random() * 1.4 + 0.3;
-    const v  = Math.floor(Math.random() * 40 + 20);
+    const v  = Math.floor(Math.random() * 50 + 55);
     ctx.fillStyle = `rgb(${v},${v},${v})`;
     ctx.beginPath();
     ctx.arc(x, y, r, 0, Math.PI * 2);
@@ -62,6 +62,7 @@ function makeAsphaltTexture() {
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
 }
 
@@ -96,6 +97,7 @@ function makeGrassTexture() {
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
 }
 
@@ -143,7 +145,7 @@ function makeSkylineTexture() {
   sky.addColorStop(0.75, '#b8dcec');
   sky.addColorStop(1,    HORIZON_COLOR);
   ctx.fillStyle = sky;
-  ctx.fillRect(0, 0, W, H * 0.66);
+  ctx.fillRect(0, 0, W, H);          // full height: a dip in the far hills must show haze, not a black gap
 
   // Silhouette bands — sums of integer-cycle sinusoids so the 360°
   // panorama wraps with no seam. Far hills first (pale), treeline after.
@@ -175,6 +177,7 @@ function makeSkylineTexture() {
   ctx.fillRect(0, H * 0.80, W, H * 0.20);
 
   const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
 }
 
@@ -213,7 +216,9 @@ function makeNearSkylineTexture() {
   ctx.fillStyle = base;
   ctx.fillRect(0, H * 0.85, W, H * 0.15);
 
-  return new THREE.CanvasTexture(canvas);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
 }
 
 export function buildSkyline() {
@@ -268,7 +273,18 @@ export function buildSkyline() {
   near.visible = false;
   group.add(near);
 
-  return { group, near, setGroundDrop };
+  // Rain veil in the cloud colour of the sky shader (main.js buildSky): it
+  // greys the painted blue and hazes the hills, so cloud and horizon match.
+  const veilMat = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, side: THREE.BackSide, depthWrite: false, fog: false });
+  veilMat.color.setRGB(...OVERCAST_RGB);
+  const veil = new THREE.Mesh(new THREE.CylinderGeometry(SKYLINE_R - 1, SKYLINE_R - 1, SKYLINE_H, 64, 1, true), veilMat);
+  veil.position.y = cyl.position.y;
+  veil.visible = false;
+  group.add(veil);
+  /** Rain cloud on the panorama, 0 = clear … 1 = full overcast. */
+  function setOvercast(t) { veil.visible = t > 0.01; veilMat.opacity = Math.min(1, t) * 0.85; }
+
+  return { group, near, setGroundDrop, setOvercast };
 }
 
 /* ── Ground — path-following strips laid side by side ─────────────── *
@@ -448,12 +464,12 @@ export function buildTrack() {
    * along the lap. */
   // Matte, no sky reflection: at grazing angles the environment map washed
   // the grass out to near-white against the (unlit) far ground.
-  const grassMat  = { roughness: 1, metalness: 0, envMapIntensity: 0.12, color: 0x537649 };
+  const grassMat  = { roughness: 1, metalness: 0, envMapIntensity: 0.12, color: 0xd8dccb };
   const gravelMat = { roughness: 1, metalness: 0, envMapIntensity: 0.1, color: 0x9a927f };
   const grassTex  = makeGrassTexture();
   const gravelTex = makeGravelTexture();
   const groundTex = makeAsphaltTexture();
-  const strips = [makeStrip(groundTex, {}, (row) => [row.c - row.L.a, row.c + row.R.a, 0, 0])];
+  const strips = [makeStrip(groundTex, { envMapIntensity: 0.4 }, (row) => [row.c - row.L.a, row.c + row.R.a, 0, 0])];
   for (const side of [-1, 1]) {
     const S = side < 0 ? 'L' : 'R';
     const at = (row, v) => row.c + side * v;

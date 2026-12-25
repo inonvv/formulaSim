@@ -58,7 +58,7 @@ import { partForHit, eduEntryFor, splitCopy } from './edu-content.js';
 import {
   BACKGROUND_COLOR, AMBIENT_COLOR, AMBIENT_INTENSITY,
   SUN_COLOR, SUN_INTENSITY, FILL_COLOR, FILL_INTENSITY,
-  RIM_COLOR, RIM_INTENSITY, EXPOSURE, SKY, BLOOM, WEATHER, ARCADE_FOG,
+  RIM_COLOR, RIM_INTENSITY, EXPOSURE, SKY, OVERCAST_RGB, BLOOM, WEATHER, ARCADE_FOG,
 } from './scene-config.js';
 import { disposeTree } from './dispose.js';
 import { MSAA_SAMPLES, createAdaptiveDpr } from './render-quality.js';
@@ -148,6 +148,14 @@ track.update(trackPath); // initial furniture placement
 function buildSky() {
   const sky = new Sky();
   sky.scale.setScalar(SKY.scale);
+  // Bring the addon's radiance into display range and keep its blue.
+  sky.material.fragmentShader = sky.material.fragmentShader.replace(
+    'gl_FragColor = vec4( retColor, 1.0 );',
+    `float skyL = dot( retColor, vec3( 0.2126, 0.7152, 0.0722 ) );
+    vec3 skyC = max( mix( vec3( skyL ), retColor, ${SKY.saturation.toFixed(2)} ), 0.0 ) * ${SKY.gain.toFixed(2)};
+    gl_FragColor = vec4( mix( skyC, vec3( ${OVERCAST_RGB.join(', ')} ), overcast ), 1.0 );`)
+    .replace('void main()', 'uniform float overcast;\nvoid main()');
+  sky.material.uniforms.overcast = { value: 0 };   // 0 clear … 1 rain cloud (applyWeatherLight)
   scene.add(sky);
   const u = sky.material.uniforms;
   u['turbidity'].value       = SKY.turbidity;
@@ -161,8 +169,9 @@ function buildSky() {
   );
   u['sunPosition'].value.copy(sunDir);
   sunLight.position.copy(sunDir).multiplyScalar(50);
+  return sky;
 }
-buildSky();
+const sky = buildSky();
 
 /* ── Post-processing ──────────────────────────────────────────── */
 // BLOOM is SELECTIVE: threshold 0.85 means only genuinely emissive surfaces
@@ -721,6 +730,9 @@ function applyWeatherLight(flash) {
   const w = raining
     ? blendWeather(WEATHER.default, WEATHER.rain, rainLightMix(state.rainIntensity))
     : WEATHER.default;
+  const overcast = raining ? rainLightMix(state.rainIntensity) : 0;
+  sky.material.uniforms.overcast.value = overcast;
+  skyline.setOvercast(overcast);
   ambientLight.color.set(w.ambientColor);
   ambientLight.intensity           = w.ambientIntensity + 5 * flash;
   sunLight.intensity               = w.sunIntensity;

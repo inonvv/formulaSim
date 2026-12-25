@@ -43,9 +43,12 @@ describe('Background / clear colour — no black canvas', () => {
 /* ════════════════════════════════════════════════════════════════
    LIGHTING — bright midday sun
 ════════════════════════════════════════════════════════════════ */
-describe('Ambient light — bright sky-fill', () => {
-  it('AMBIENT_INTENSITY > 2.0 (no dark ambient)', () => {
-    expect(AMBIENT_INTENSITY).toBeGreaterThan(2.0);
+describe('Ambient light — fills shadows, does not flatten the scene', () => {
+  it('shadows stay readable', () => {
+    expect(AMBIENT_INTENSITY).toBeGreaterThan(0.8);
+  });
+  it('the sun is more than 2.5x the ambient (contrast)', () => {
+    expect(SUN_INTENSITY / AMBIENT_INTENSITY).toBeGreaterThan(2.5);
   });
 });
 
@@ -56,8 +59,9 @@ describe('Sun light — strong direct light', () => {
 });
 
 describe('Tone-mapping exposure — outdoor brightness', () => {
-  it('EXPOSURE >= 1.3', () => {
-    expect(EXPOSURE).toBeGreaterThanOrEqual(1.3);
+  it('is bright but does not bleach the sky (0.9 .. 1.1)', () => {
+    expect(EXPOSURE).toBeGreaterThanOrEqual(0.9);
+    expect(EXPOSURE).toBeLessThanOrEqual(1.1);
   });
 });
 
@@ -105,8 +109,8 @@ describe('Bloom — selective (not scene-wide)', () => {
    WEATHER overrides — rain dims, default is sunny
 ════════════════════════════════════════════════════════════════ */
 describe('Weather lighting overrides', () => {
-  it('default weather exposure >= 1.3', () => {
-    expect(WEATHER.default.exposure).toBeGreaterThanOrEqual(1.3);
+  it('default weather uses the clear-day exposure', () => {
+    expect(WEATHER.default.exposure).toBe(EXPOSURE);
   });
   it('default weather sun intensity > 3', () => {
     expect(WEATHER.default.sunIntensity).toBeGreaterThan(3);
