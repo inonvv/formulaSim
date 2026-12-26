@@ -98,7 +98,43 @@ export const VEHICLE_PARAMS = {
     },
     hasDRS: true, drs: { rearCl: 0.40, rearCd: 0.35 },
   },
+  // Lancia Stratos HF Gr.4 (1974+): 2.4 V6, about 280 hp, mid engine, rear
+  // drive. Published masses disagree (790 to 960 kg); 880 kg + crew here.
+  // Aero, springs and centre of gravity are estimates.
+  STRATOS: {
+    label: 'Lancia Stratos', mass: 1030, wheelbase: 2.18, track: 1.46, cgHeight: 0.45,
+    frontWeight: 0.42, powerKW: 206, driveEff: 0.86, brakeBias: 0.58, gearedKmh: 220,
+    mu: 1.10, muLoadSens: 0.12, rollGradDeg: 3.0, pitchGradDeg: 2.0, rollDistFront: 0.55,
+    wheelRate: { front: 32e3, rear: 38e3 },
+    ride: { min: 120, nominal: 150, max: 200, opt: 80, exp: 0.3, floorMm: 40 },
+    aero: {
+      frontClA: 0.08, rearClA: 0.12, floorClA: 0.02, bodyClA: -0.04,
+      frontPos: 1.10, rearPos: -0.20, floorPos: 0.45,
+      bodyCdA: 0.56, wheelCdA: 0.05, wingCdA: 0.05, floorCdA: 0.02,
+      cySlope: 2.0, yawClLoss: 0.008, yawCdGain: 0.008,
+    },
+    hasDRS: false, tyre: 'rally',
+  },
+  // Mitsubishi Lancer Evolution IV Gr.A (1997): 2.0 turbo, about 300 hp,
+  // four-wheel drive. 1230 kg minimum + crew. Aero and springs are estimates.
+  EVO: {
+    label: 'Lancer Evo IV', mass: 1380, wheelbase: 2.51, track: 1.51, cgHeight: 0.50,
+    frontWeight: 0.58, powerKW: 221, driveEff: 0.80, brakeBias: 0.60, awd: true, gearedKmh: 210,
+    mu: 1.10, muLoadSens: 0.12, rollGradDeg: 2.6, pitchGradDeg: 1.8, rollDistFront: 0.52,
+    wheelRate: { front: 38e3, rear: 34e3 },
+    ride: { min: 120, nominal: 160, max: 220, opt: 80, exp: 0.3, floorMm: 40 },
+    aero: {
+      frontClA: 0.14, rearClA: 0.22, floorClA: 0.02, bodyClA: -0.05,
+      frontPos: 1.15, rearPos: -0.22, floorPos: 0.45,
+      bodyCdA: 0.68, wheelCdA: 0.05, wingCdA: 0.09, floorCdA: 0.02,
+      cySlope: 2.4, yawClLoss: 0.008, yawCdGain: 0.008,
+    },
+    hasDRS: false, tyre: 'rally',
+  },
 };
+// What each car stands on (rally-surface.js TYRE_GRIP).
+for (const t of ['F1', 'F2', 'F3']) VEHICLE_PARAMS[t].tyre = 'slick';
+VEHICLE_PARAMS.GT.tyre = 'semi';
 
 export function getVehicleParams(type) {
   return VEHICLE_PARAMS[type] || VEHICLE_PARAMS.F1;
@@ -126,6 +162,7 @@ export function normalizeSetup(type, setup = {}) {
   };
   if (setup.head || setup.cross) { out.head = num(setup.head, 0); out.cross = num(setup.cross, 0); }
   if (setup.tireGrip) out.tireGrip = setup.tireGrip;
+  if (setup.roughMm) out.roughMm = setup.roughMm;
   return out;
 }
 
@@ -152,6 +189,31 @@ export function rideEffect(type, hMm) {
 }
 
 /**
+ * How much of the time the floor touches a rough road, 0..1. The highest
+ * bumps stand about 3 rms above the mean; whatever part of them is taller
+ * than the gap under the car hits it.
+ */
+export function floorStrike(roughMm, rideMm) {
+  const peak = 3 * (roughMm || 0);
+  return peak > 0 ? clamp((peak - rideMm) / peak, 0, 1) : 0;
+}
+
+/**
+ * Grip kept on bumps, 0..1. A spring that is stiff for the load it carries
+ * throws the tyre off the road; tyre and spring share each bump (in series).
+ * Load variation σ costs 1/(1 + σ²/2) of the mean grip.
+ */
+const TYRE_RATE = 250e3;   // N/m, vertical
+export function bumpGrip(type, roughMm, v, downforce) {
+  if (!roughMm) return 1;
+  const p = getVehicleParams(type);
+  const ks = 0.5 * (p.wheelRate.front + p.wheelRate.rear);
+  const k = ks * TYRE_RATE / (ks + TYRE_RATE);
+  const sigma = k * roughMm / 1000 * Math.min(1, v / 15) / ((p.mass * G + Math.max(0, downforce)) / 4);
+  return 1 / (1 + 0.5 * sigma * sigma);
+}
+
+/**
  * Aero coefficients for a setup at a given DYNAMIC ride height.
  * @returns {{ClA, CdA, CyA, balance, gains:{frontWing, rearWing, floor}, parts}}
  *   gains are the per-component multipliers vs the reference setup — the
@@ -167,7 +229,10 @@ export function aeroCoeffs(type, setup, dynRideMm, windYawDeg = 0) {
 
   const gFront = ws;
   const gRear  = ws * (s.drs ? p.drs.rearCl : 1);
-  const gFloor = rideEffect(type, Number.isFinite(dynRideMm) ? dynRideMm : s.rideHeightMm);
+  const rideMm = Number.isFinite(dynRideMm) ? dynRideMm : s.rideHeightMm;
+  // Stones and ruts that hit the floor also break the suction under it.
+  const strike = floorStrike(s.roughMm, rideMm);
+  const gFloor = rideEffect(type, rideMm) * (1 - 0.6 * strike);
 
   // Yawed flow starves the floor edges and the wings' outboard tips.
   // The rear wing also falls into the wake of the front tyres and the body,
@@ -191,7 +256,7 @@ export function aeroCoeffs(type, setup, dynRideMm, windYawDeg = 0) {
   const CyA = a.cySlope * (clamp(yawSigned, -25, 25) * Math.PI / 180);   // signed side-force area (stalls past 25 deg)
 
   return {
-    ClA, CdA, CyA, balance,
+    ClA, CdA, CyA, balance, strike,
     gains: { frontWing: gFront, rearWing: gRear, floor: gFloor },
     parts: { front, rear, floor, body },
   };
@@ -242,7 +307,7 @@ export function solveAero(type, setup, v) {
     dragPowerKW: drag * v / 1000,
     ld: c.CdA > 0 ? c.ClA / c.CdA : 0,
     rideMm: ride, heaveMm: s.rideHeightMm - ride, heaveFrontMm: heaveFront, heaveRearMm: heaveRear,
-    bottoming,
+    bottoming, strike: c.strike,
     weightRatio: downforce / (p.mass * G),   // downforce in "car weights"
   };
 }
@@ -325,7 +390,7 @@ export function maxLateralAccel(type, setup, v, wet = false) {
   // The tyres must also hold the car against a crosswind. Taken as a loss in
   // both turn directions, so a corner speed is safe whichever way it bends.
   const push = setup.cross ? Math.abs(aero.sideForce) / p.mass : 0;
-  return Math.max(0.5, ay * aquaplaneFactor(v, wet) - push);
+  return Math.max(0.5, ay * aquaplaneFactor(v, wet) * bumpGrip(type, setup.roughMm, v, aero.downforce) - push);
 }
 
 /**
@@ -357,20 +422,31 @@ export function longAccel(type, setup, v, throttle, brake, wet = false, gripShar
   const p = getVehicleParams(type);
   const aero = solveAero(type, setup, v);
   const loads = wheelLoads(type, aero, 0, 0);
-  const dragA = aero.drag / p.mass;
+  // Loose ground drags on the tyres (fades out at walking pace, so a car can
+  // always pull away) and a floor that hits the road scrapes along it.
+  const dragA = aero.drag / p.mass + (setup.roll || 0) * Math.min(1, v / 15)
+    + 0.35 * G * aero.strike * Math.min(1, v / 5);
+  const contact = bumpGrip(type, setup.roughMm, v, aero.downforce);
   if (brake > 0) {
-    return -(brake * gripShare * gripCapacity(type, loads, wet, setup.tireGrip) * aquaplaneFactor(v, wet) / p.mass) - dragA;
+    return -(brake * gripShare * contact * gripCapacity(type, loads, wet, setup.tireGrip) * aquaplaneFactor(v, wet) / p.mass) - dragA;
   }
   const power    = p.powerKW * 1000 * p.driveEff * throttle;
-  const fPower   = power / Math.max(v, 4);
+  const fPower   = p.gearedKmh && v * 3.6 >= p.gearedKmh ? 0 : power / Math.max(v, 4);
   const tg = setup.tireGrip;
-  const fTraction = (tireMu(type, loads.RL, wet) * loads.RL * (tg?.RL ?? 1)
-    + tireMu(type, loads.RR, wet) * loads.RR * (tg?.RR ?? 1)) * aquaplaneFactor(v, wet) * gripShare;
+  // Four-wheel drive: active differentials send torque where the grip is.
+  const fTraction = (p.awd ? 0.95 * gripCapacity(type, loads, wet, tg)
+    : tireMu(type, loads.RL, wet) * loads.RL * (tg?.RL ?? 1)
+      + tireMu(type, loads.RR, wet) * loads.RR * (tg?.RR ?? 1)) * aquaplaneFactor(v, wet) * gripShare * contact;
   return Math.min(fPower, fTraction * (throttle > 0 ? 1 : 0)) / p.mass - dragA;
 }
 
 /** Drag-limited top speed [m/s] for a setup: P·η = ½ρ·CdA·v³. */
 export function topSpeed(type, setup) {
+  const geared = getVehicleParams(type).gearedKmh;       // short gears end before the drag limit
+  return geared ? Math.min(geared / 3.6, dragTopSpeed(type, setup)) : dragTopSpeed(type, setup);
+}
+
+function dragTopSpeed(type, setup) {
   const p = getVehicleParams(type);
   if (setup.head || setup.cross) {
     // Wind: drag no longer scales with v², so find P·η = drag(v)·v directly.
@@ -404,7 +480,7 @@ export function tireUsage(type, loads, ax, ay, wet = false, grips = null) {
     const fz = loads[k];
     const isFront = k[0] === 'F';
     const axleLoad = isFront ? loads.FL + loads.FR : loads.RL + loads.RR;
-    const axleShare = fxTotal >= 0 ? (isFront ? 0 : 1) : (isFront ? p.brakeBias : 1 - p.brakeBias);
+    const axleShare = fxTotal >= 0 ? (p.awd ? axleLoad / total : isFront ? 0 : 1) : (isFront ? p.brakeBias : 1 - p.brakeBias);
     const fx = axleLoad > 0 ? fxTotal * axleShare * (fz / axleLoad) : 0;
     const fy = fyTotal * (fz / total);
     const cap = tireMu(type, fz, wet) * fz * (grips?.[k] ?? 1);
@@ -453,7 +529,7 @@ export function stepVehicle(vs, inp) {
   const aeroNow = solveAero(type, setup, vs.v);
   // Gradient: + = uphill. Gravity adds m·g·grade to the resistance.
   const grade = Number.isFinite(inp.grade) ? inp.grade : 0;
-  const hold = clamp((aeroNow.drag + p.mass * G * grade) * vs.v / (p.powerKW * 1000 * p.driveEff), 0, 1);
+  const hold = clamp((aeroNow.drag + p.mass * (G * grade + (setup.roll || 0))) * vs.v / (p.powerKW * 1000 * p.driveEff), 0, 1);
   let throttle = 0, brake = 0;
   if (err >= -0.05) throttle = clamp(hold + Math.max(err, 0) / 3, 0, 1);
   else brake = clamp(-err / 3, 0, 1);
@@ -506,6 +582,7 @@ export function stepVehicle(vs, inp) {
   vs.aero  = aero;
   vs.loads = wheelLoads(type, aero, vs.ax, vs.ay);
   vs.usage = tireUsage(type, vs.loads, vs.ax, vs.ay, wet, setup.tireGrip);
+  vs.strike = vs.v > 1 ? aero.strike : 0;
   vs.aquaplaning = aquaplaneFactor(vs.v, wet) < 0.97;
 
   // Chassis attitude from the same forces. Pitch: + = nose UP (squat).

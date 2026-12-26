@@ -460,6 +460,11 @@ export const STREAMLINE_DEFS = {
   ],
 };
 
+// Rally cars (closed bodies) read the GT tables: estimates, not wind-tunnel data.
+for (const table of [CP_TABLES, ROLE_CP, CFD_PATCHES, ZONE_BLOBS, VORTEX_CORES, STREAMLINE_DEFS]) {
+  table.STRATOS = table.EVO = table.GT;
+}
+
 const VORTEX_PTS  = 70;
 const STREAM_PTS  = 90;
 const PATCH_SEG   = 14; // higher → smoother Cp gradients
@@ -1162,7 +1167,7 @@ export class CfdEffect {
     // Tread width from the measure when present (gt.glb: 0.33), else the
     // measured per-type fallback (F1 0.34 / GT 0.33).
     const width  = Number.isFinite(m.wheelWidth) ? m.wheelWidth
-                 : (type === 'GT' ? 0.33 : 0.34);
+                 : (type === 'GT' ? 0.33 : type === 'STRATOS' || type === 'EVO' ? 0.32 : 0.34);
     const tubeR  = Math.min(width / 2, 0.12);
     const majorR = m.wheelRadius - tubeR;   // outer extent = tread surface
     if (!(majorR > 0)) return;

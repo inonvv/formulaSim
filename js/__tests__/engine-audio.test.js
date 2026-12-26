@@ -19,6 +19,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   EngineAudio, VOICES, HARMONICS, cycleHz, harmonicRecipe, harmonicPhase,
+  pulseRecipe, driveCurve, timbreGap,
   loadGain, loadBrightnessHz, jitterCents, windGain, scrubGain, crackleChance,
   coinPickupHz, countdownHz, loadAudioSettings, saveAudioSettings, AUDIO_STORE_KEY,
 } from '../engine-audio.js';
@@ -52,7 +53,7 @@ class MockAudioContext {
     this.sampleRate = 44100;
     this.destination = { name: 'destination', connect() {} };
     this.allParams = [];
-    this.created = { osc: 0, gain: 0, biquad: 0, buffer: 0, bufferSrc: 0, wave: 0, limiter: 0 };
+    this.created = { osc: 0, gain: 0, biquad: 0, buffer: 0, bufferSrc: 0, wave: 0, limiter: 0, shaper: 0 };
     this.oscNodes  = [];   // every oscillator in creation order (EA8 one-shots)
     this.gainNodes = [];
   }
@@ -82,6 +83,10 @@ class MockAudioContext {
   createPeriodicWave(real, imag) {
     this.created.wave++;
     return { real: Float32Array.from(real), imag: Float32Array.from(imag) };
+  }
+  createWaveShaper() {
+    this.created.shaper++;
+    return { curve: null, oversample: 'none', connect() {}, disconnect() {} };
   }
   createDynamicsCompressor() {
     this.created.limiter++;
@@ -140,6 +145,7 @@ describe('EngineAudio — lazy graph build (EA1)', () => {
     expect(counts.bufferSrc).toBe(4);
     // 3 formants + engine lowpass + exhaust BP + rain HP/LP + wind LP + scrub BP + pop BP
     expect(counts.biquad).toBe(10);
+    expect(counts.shaper).toBe(1);
     // core, core2, sub, engine, jitter depth, noise, rain, turbo, wind, scrub, pop, master
     expect(counts.gain).toBe(12);
     expect(counts.wave).toBe(1);
@@ -192,9 +198,9 @@ describe('EngineAudio — combustion-pulse voice (EA2)', () => {
     expect(a[1]).toBeGreaterThan(0);               // half-orders are never silent
     expect(a[5]).toBeGreaterThan(0);
   });
-  it('EA2c. the spectrum falls away — nothing harsh on top', () => {
-    for (const v of Object.values(VOICES)) {
-      const a = harmonicRecipe(v, 6);
+  it('EA2c. the F1 spectrum falls away — nothing harsh on top', () => {
+    {
+      const a = harmonicRecipe(VOICES.F1, 6);
       expect(a[36]).toBeLessThan(a[6] * 0.08);
       expect(a[60]).toBeLessThan(a[6] * 0.03);
       for (let k = 12; k + 6 <= HARMONICS; k += 6) expect(a[k + 6]).toBeLessThan(a[k]);
@@ -202,17 +208,13 @@ describe('EngineAudio — combustion-pulse voice (EA2)', () => {
   });
   it('EA2d. it is not a few bare partials: energy is spread over many harmonics', () => {
     for (const [name, v] of Object.entries(VOICES)) {
-      const a = harmonicRecipe(v, 6);
+      const a = v.pulses ? pulseRecipe(v).amp : harmonicRecipe(v, 6);
       let total = 0, top = 0, audible = 0;
       for (let k = 1; k <= HARMONICS; k++) { total += a[k] * a[k]; top = Math.max(top, a[k] * a[k]); }
       for (let k = 1; k <= HARMONICS; k++) if (a[k] * a[k] > top * 0.01) audible++;
       expect(top / total, name).toBeLessThan(0.45);          // no single dominant whine
       expect(audible, name).toBeGreaterThanOrEqual(12);
     }
-  });
-  it('EA2e. the GT is rougher and darker than the F1', () => {
-    expect(VOICES.GT.rough).toBeGreaterThan(VOICES.F1.rough);
-    VOICES.GT.formants.forEach((f, i) => expect(f).toBeLessThan(VOICES.F1.formants[i]));
   });
   it('EA2f. phases are deterministic and scattered', () => {
     expect(harmonicPhase(7)).toBe(harmonicPhase(7));
@@ -550,5 +552,92 @@ describe('EngineAudio — one-shots (EA8)', () => {
     expect(ctx.created.gain).toBe(before.gain + 1);
     const g = ctx.gainNodes[ctx.gainNodes.length - 1].gain.calls.filter(c => c.m === 'expRamp');
     expect(g[g.length - 1].t).toBeGreaterThan(2);
+  });
+});
+
+/* ── EA9 — every car has its own voice ──────────────────────────── */
+
+describe('EngineAudio — every car has its own voice (EA9)', () => {
+  const CARS = Object.keys(VOICES);
+  const level = (amp, k) => amp[k];
+
+  it('EA9a. equal pulses, evenly spaced, leave only firing harmonics', () => {
+    const { amp } = pulseRecipe({ tilt: 8, pulses: [0, 120, 240, 360, 480, 600].map(d => [d, 1]) });
+    expect(amp[0]).toBe(0);
+    expect(level(amp, 6)).toBeGreaterThan(0.3);
+    for (const k of [1, 2, 3, 4, 5, 7, 9]) expect(level(amp, k)).toBeLessThan(1e-6);
+  });
+  it('EA9b. uneven spacing or uneven strength brings the growl orders back', () => {
+    const uneven = pulseRecipe({ tilt: 8, pulses: [[0, 1], [90, 1], [240, 1], [330, 1], [480, 1], [570, 1]] }).amp;
+    expect(uneven[3]).toBeGreaterThan(uneven[6] * 0.3);
+    const banks = pulseRecipe({ tilt: 8, pulses: [[0, 1], [120, .6], [240, 1], [360, .6], [480, 1], [600, .6]] }).amp;
+    expect(banks[3]).toBeGreaterThan(0.05);
+    expect(banks[1]).toBeLessThan(1e-6);
+  });
+  it('EA9c. each pulse voice has one pulse per cylinder, in order, inside the cycle', () => {
+    for (const c of CARS) {
+      const v = VOICES[c];
+      if (!v.pulses) continue;
+      expect(v.pulses.length, c).toBe(POWERTRAIN[c].cyl);
+      v.pulses.forEach(([deg], i) => {
+        expect(deg).toBeGreaterThanOrEqual(0);
+        expect(deg).toBeLessThan(720);
+        if (i) expect(deg).toBeGreaterThan(v.pulses[i - 1][0]);
+      });
+    }
+  });
+  it('EA9d. no two cars sound alike on the same note (fails on the old shared recipe)', () => {
+    for (let i = 0; i < CARS.length; i++) for (let j = i + 1; j < CARS.length; j++) {
+      expect(timbreGap(CARS[i], CARS[j]), `${CARS[i]} / ${CARS[j]}`).toBeGreaterThan(6);
+    }
+    const OLD = {
+      F2: { rough: 0.30, tilt: 6.5, formants: [260, 700, 1600], sub: 1.25, turbo: 0.8, crackle: 0.4 },
+      F3: { rough: 0.33, tilt: 6.5, formants: [250, 680, 1500], sub: 1.3, turbo: 0, crackle: 0.5 },
+    };
+    expect(timbreGap('F2', 'F3', OLD)).toBeLessThan(3);
+  });
+  it('EA9e. the F1 voice, chosen by ear, is untouched', () => {
+    expect(VOICES.F1).toEqual({ rough: 0.34, tilt: 4.8, formants: [220, 600, 1400], sub: 1.7, turbo: 1.0, crackle: 0.6 });
+    const { ea } = makeEngine();
+    ea.resume();
+    expect(ea.nodes.shaper.curve).toBeNull();
+    ea.setDrive(drive({ throttle: 1, rpm01: 0.9 }));
+    ea.update(0.016);
+    expect(lastTarget(ea.nodes.engineGain.gain)).toBeCloseTo(loadGain(0.9, 1), 9);
+    expect(lastTarget(ea.nodes.lowpass.frequency)).toBeCloseTo(loadBrightnessHz(0.9, 1), 6);
+  });
+  it('EA9f. car change swaps wave, distortion and filter gains, and going back restores the F1', () => {
+    const { ea } = makeEngine();
+    ea.resume();
+    const w0 = [...ea.nodes.core.wave.real];
+    ea.setCarType('GT');
+    expect(ea.nodes.shaper.curve).toBeTruthy();
+    expect([...ea.nodes.core.wave.real]).not.toEqual(w0);
+    ea.setCarType('F1');
+    expect(ea.nodes.shaper.curve).toBeNull();
+    expect([...ea.nodes.core.wave.real]).toEqual(w0);
+    expect(ea.nodes.formants.map(f => lastTarget(f.gain))).toEqual([9, 6, 3]);
+  });
+  it('EA9g. distortion curve is odd, never above full scale, and gentle on quiet sound', () => {
+    const c = driveCurve(3), n = c.length;
+    expect(c[(n - 1) / 2]).toBeCloseTo(0, 6);
+    for (let i = 0; i < n; i++) {
+      expect(Math.abs(c[i])).toBeLessThanOrEqual(1);
+      expect(c[i]).toBeCloseTo(-c[n - 1 - i], 5);
+    }
+  });
+  it('EA9h. lifting off with boost dumps the Evo turbo once; the GT has nothing to dump', () => {
+    for (const [car, n] of [['EVO', 1], ['GT', 0]]) {
+      const { ea, getCtx } = makeEngine();
+      ea.setCarType(car);
+      ea.resume();
+      ea._rng = () => 0.999999;
+      ea.setDrive(drive({ rpm01: 0.9 }));
+      for (let i = 0; i < 120; i++) ea.update(0.016);
+      const base = getCtx().created.bufferSrc;
+      ea.setDrive(drive({ rpm01: 0.9, throttle: 0 }));
+      for (let i = 0; i < 60; i++) ea.update(0.016);
+      expect(getCtx().created.bufferSrc - base, car).toBe(n);
+    }
   });
 });

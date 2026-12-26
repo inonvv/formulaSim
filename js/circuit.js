@@ -74,8 +74,16 @@ export function buildCircuit(def, ds = 5) {
   // Elevation: periodic cosine interpolation between control points
   // (C¹ at the knots — zero slope there — so crests and dips are smooth).
   const ctrl = (def.elevation && def.elevation.length) ? def.elevation : [[0, 0]];
+  // Measured heights, evenly spaced round the lap, take a periodic
+  // Catmull-Rom curve instead (dense points must not become steps).
+  const hs = def.heights;
   const elevationAt = (sIn) => {
     const s = ((sIn % length) + length) % length;
+    if (hs) {
+      const f = s / length * hs.length, j = Math.floor(f), t = f - j;
+      const [p0, p1, p2, p3] = [-1, 0, 1, 2].map(k => hs[(j + k + hs.length) % hs.length]);
+      return p1 + 0.5 * t * (p2 - p0 + t * (2 * p0 - 5 * p1 + 4 * p2 - p3 + t * (3 * (p1 - p2) + p3 - p0)));
+    }
     let i = ctrl.length - 1;
     for (let k = 0; k < ctrl.length; k++) { if (ctrl[k][0] > s) { i = k - 1; break; } }
     const a = ctrl[(i + ctrl.length) % ctrl.length];
@@ -137,6 +145,15 @@ export function buildCircuit(def, ds = 5) {
   return {
     id: def.id, name: def.name, length, step, count: N, widthM: def.widthM ?? 12,
     x, y, kappa, corners, lineOffset,
+    surfaces: def.surfaces ?? null, rally: !!def.rally, lapNote: def.lapNote ?? '',
+    /** 'asphalt' | 'gravel' at lap distance s. */
+    surfaceAt: (sIn) => {
+      if (!def.surfaces) return 'asphalt';
+      const s = ((sIn % length) + length) % length;
+      let k = def.surfaces[0][1];
+      for (const [from, kind] of def.surfaces) { if (from > s) break; k = kind; }
+      return k;
+    },
     wrap: (s) => ((s % length) + length) % length,
     kappaAt: (s) => lerpTable(kappa, s),
     xyAt: (s) => ({ x: lerpTable(x, s), y: lerpTable(y, s) }),

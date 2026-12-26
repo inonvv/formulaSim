@@ -39,3 +39,13 @@ Add to `index.html` in a footer or info panel:
   runtime is computed from it by `js/circuit.js`.
 - **Not from that dataset:** the elevation profile and corner names in the same
   file are hand-authored approximations, not survey data.
+
+## Höljes road
+
+- **Road shape and surfaces:** © OpenStreetMap contributors, ODbL 1.0
+  — https://www.openstreetmap.org/copyright
+- **File (shipped):** `js/circuits/holjes-road.js`, made by
+  `scripts/build-holjes.py` from `docs/plans/data/holjes-osm.json`.
+- **Heights:** EU-DEM v1.1, Copernicus Land Monitoring Service, European Union.
+  A 25 m grid: the famous jump is too small to be in it.
+- **Estimates:** road width, start line, scenery.

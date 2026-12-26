@@ -19,7 +19,7 @@
  * how an insect's wing-beat sounds.)
  *
  * Graph (built ONCE on the first resume() after a user gesture):
- *   core  (cycle wave) ─ coreGain ─┐
+ *   core  (cycle wave) ─ coreGain ─┐            (soft clipper between engineGain and F1)
  *   core2 (same, +6 cents) ─ g ────┼ engineGain ─ F1 ─ F2 ─ F3 ─ lowpass ─ master ─ limiter ─ out
  *   sub   (sine, half firing) ─ g ─┘                         ▲
  *   exhaust noise ─ bandpass (tracks 2× firing) ─ noiseGain ─┘
@@ -77,17 +77,52 @@ export function saveAudioSettings(storage, settings) {
  * formants three fixed resonances [Hz] — the exhaust / intake tracts
  * sub      level of the half-firing sine (body)
  * turbo    whistle level (0 = naturally aspirated)
- * crackle  overrun pops                                               */
+ * crackle  overrun pops
+ *
+ * A voice with `pulses` is built from its own firing pattern instead of the
+ * shared recipe above — that is what makes one engine differ from another:
+ * pulses   [crank degree 0..720, strength] of every cylinder's exhaust pulse
+ * open     [Hz, Hz] lowpass at closed / full throttle + revs (default 460, 2860)
+ * db       gain of the three resonances [dB]
+ * drive    distortion (rasp), grows with load because the signal does
+ * noise    combustion / intake noise level (1 = F1)
+ * whistle  [Hz, Hz, level] turbo tone at no / full boost
+ * dump     blow-off hiss when the throttle shuts on boost
+ * pop      [Hz, level] of the overrun pops and the shift bang
+ * level    loudness match against the F1                              */
 export const VOICES = {
   // F1: the "deep" voice — chosen by ear from three rendered variants.
   F1: { rough: 0.34, tilt: 4.8, formants: [220, 600, 1400], sub: 1.7,  turbo: 1.0, crackle: 0.6 },
-  F2: { rough: 0.30, tilt: 6.5, formants: [260, 700, 1600], sub: 1.25, turbo: 0.8, crackle: 0.4 },
-  F3: { rough: 0.33, tilt: 6.5, formants: [250, 680, 1500], sub: 1.3,  turbo: 0.0, crackle: 0.5 },
-  GT: { rough: 0.38, tilt: 6.5, formants: [210, 560, 1300], sub: 1.4,  turbo: 0.0, crackle: 0.9 },
+  // Built from their own firing pattern. NOT yet chosen by ear.
+  // F2: 3.4 V6 turbo. The turbine swallows the edge: deep, gruff, whistling.
+  F2: { tilt: 12, pulses: [[0, 1], [90, .8], [240, .95], [330, .75], [480, 1], [570, .7]],
+        formants: [150, 420, 1000], db: [10, 6, 0], open: [400, 2000], drive: 2.4, noise: 1.2,
+        sub: 1.3, turbo: 1.0, whistle: [1800, 6400, 2.2], dump: 0.7, crackle: 0.3, level: 0.69 },
+  // F3: 3.4 V6 without turbo, uneven firing: raw, hard, loud on the overrun.
+  F3: { tilt: 15, pulses: [[0, 1], [95, .7], [240, .9], [335, .65], [480, 1], [575, .8]],
+        formants: [320, 900, 2100], db: [5, 9, 7], open: [600, 3800], drive: 3.5, noise: 0.9,
+        sub: 0.5, turbo: 0, crackle: 0.9, pop: [1500, 1.3], level: 0.4 },
+  // GT: 4.0 flat six, even firing, two banks: a smooth metallic howl.
+  GT: { tilt: 20, pulses: [[0, 1], [120, .7], [240, .92], [360, .78], [480, .86], [600, .6]],
+        formants: [520, 1400, 2900], db: [6, 10, 7], open: [520, 4600], drive: 1.6, noise: 0.5,
+        sub: 0.35, turbo: 0, crackle: 0.7, pop: [1900, 1], level: 0.6 },
+  // Stratos: 2.4 V6, three twin-choke carburettors: hollow intake honk, crackling.
+  STRATOS: { tilt: 17, pulses: [[0, 1], [120, .65], [240, .82], [360, .7], [480, .95], [600, .5]],
+        formants: [280, 860, 1800], db: [1, 15, 3], open: [560, 3000], drive: 2.6, noise: 1.5,
+        sub: 0.7, turbo: 0, crackle: 1.3, pop: [900, 1.6], level: 0.4 },
+  // Evo: 2.0 turbo four: low boom, whistle, blow-off and hard bangs.
+  EVO: { tilt: 11, pulses: [[0, 1], [180, .62], [360, .9], [540, .55]],
+        formants: [110, 340, 900], db: [7, 11, 5], open: [420, 1800], drive: 3.4, noise: 1.5,
+        sub: 0.9, turbo: 1.0, whistle: [1100, 4300, 2.6], dump: 1.6, crackle: 1.6, pop: [420, 3.0], level: 0.73 },
 };
 export const HARMONICS = 64;
 const FORMANT_DB = [9, 6, 3];
 const FORMANT_Q  = 1.3;
+const OPEN       = [460, 2860];
+const WHISTLE    = [1400, 5600, 1];
+const POP        = [1200, 1];
+const DUMP_FROM  = 0.45;     // boost that must be there for a blow-off
+const DUMP_GAIN  = 0.10;
 
 const SUB_GAIN    = 0.45;
 const CORE2_GAIN  = 0.55;
@@ -135,15 +170,73 @@ export function harmonicPhase(k) {
   return (x - Math.floor(x)) * Math.PI * 2;
 }
 
+/**
+ * Harmonics of a real firing pattern: the Fourier sum of one exhaust pulse
+ * per cylinder. Equal, even pulses cancel everything but the firing orders;
+ * every unevenness of the engine comes back as its own growl.
+ * @returns {{amp:Float32Array, phase:Float32Array}} index = harmonic number
+ */
+export function pulseRecipe(voice, n = HARMONICS) {
+  const amp = new Float32Array(n + 1), phase = new Float32Array(n + 1);
+  for (let k = 1; k <= n; k++) {
+    let re = 0, im = 0;
+    for (const [deg, g] of voice.pulses) {
+      const a = k * deg * Math.PI / 360;      // 720° of crank = one cycle
+      re += g * Math.cos(a);
+      im -= g * Math.sin(a);
+    }
+    const x = k / voice.tilt;                 // pulse shape: sharp rise, soft decay
+    amp[k] = Math.hypot(re, im) / voice.pulses.length / (1 + x * x);
+    phase[k] = Math.atan2(im, re) - 2 * Math.atan(x);
+  }
+  return { amp, phase };
+}
+
+/** Soft-clip transfer curve; `drive` 1 = barely audible, 5 = raw. `level` scales
+ *  the output, so matching loudness between cars does not change the rasp. */
+export function driveCurve(drive, level = 1, n = 1025) {
+  const c = new Float32Array(n), top = Math.tanh(drive);
+  for (let i = 0; i < n; i++) c[i] = level * Math.tanh(drive * (2 * i / (n - 1) - 1)) / top;
+  return c;
+}
+
+/**
+ * How different two cars sound on the SAME note [dB rms over third-octave
+ * bands], from the harmonics, resonances and lowpass alone. Same note on
+ * purpose: a mere pitch difference must not pass for a different engine.
+ */
+export function timbreGap(a, b, voices = VOICES, noteHz = 300) {
+  const EDGE0 = 50, BANDS = 22;
+  const spectrum = (type) => {
+    const v = voices[type], { cyl } = getPowertrain(type), f0 = noteHz / cyl;
+    const amp = v.pulses ? pulseRecipe(v).amp : harmonicRecipe(v, cyl);
+    const cut = loadBrightnessHz(0.7, 1, v.open), out = new Float64Array(BANDS).fill(1e-9);
+    for (let k = 1; k < amp.length; k++) {
+      const f = k * f0;
+      let db = 0;
+      v.formants.forEach((hz, i) => {
+        const d = FORMANT_Q * (f / hz - hz / f);
+        db += (v.db ?? FORMANT_DB)[i] / (1 + d * d);
+      });
+      const i = Math.floor(3 * Math.log2(f / EDGE0));
+      if (i >= 0 && i < BANDS) out[i] += (amp[k] * 10 ** (db / 20)) ** 2 / (1 + (f / cut) ** 4);
+    }
+    const top = Math.max(...out);
+    return Array.from(out, (e) => Math.max(-40, 10 * Math.log10(e / top)));
+  };
+  const A = spectrum(a), B = spectrum(b);
+  return Math.sqrt(A.reduce((s, x, i) => s + (x - B[i]) ** 2, 0) / BANDS);
+}
+
 /** Engine loudness 0..1 from revs and load (throttle). */
 export function loadGain(rpm01, load) {
   return (0.22 + 0.48 * clamp01(rpm01)) * (0.42 + 0.58 * clamp01(load));
 }
 
-/** Lowpass cut-off [Hz]: opens with revs AND load, never above 3640. */
-export function loadBrightnessHz(rpm01, load) {
+/** Lowpass cut-off [Hz]: opens with revs AND load between the two limits. */
+export function loadBrightnessHz(rpm01, load, open = OPEN) {
   const r = clamp01(rpm01), l = clamp01(load);
-  return 460 + 2400 * Math.min(1, r * (0.45 + 0.55 * l) + 0.12 * l);
+  return open[0] + (open[1] - open[0]) * Math.min(1, r * (0.45 + 0.55 * l) + 0.12 * l);
 }
 
 /** Pitch jitter depth [cents]: lumpy at tick-over, nearly steady at speed. */
@@ -211,6 +304,7 @@ export class EngineAudio {
     this._drive = null;      // setDrive payload — null ⇒ derived from setSpeed
     this._auto  = createPowertrainState();
     this._boost = 0;         // turbo spool state 0..1
+    this._charged = false;   // on boost with the throttle open (arms the blow-off)
     this._rng = Math.random; // injectable (tests)
   }
 
@@ -231,10 +325,11 @@ export class EngineAudio {
     if (!n || this._waveType === this._carType) return;
     this._waveType = this._carType;
     if (ctx.createPeriodicWave) {
-      const amp = harmonicRecipe(voice, getPowertrain(this._carType).cyl);
+      const own = voice.pulses ? pulseRecipe(voice) : null;
+      const amp = own ? own.amp : harmonicRecipe(voice, getPowertrain(this._carType).cyl);
       const real = new Float32Array(amp.length), imag = new Float32Array(amp.length);
       for (let k = 1; k < amp.length; k++) {
-        const ph = harmonicPhase(k);
+        const ph = own ? own.phase[k] : harmonicPhase(k);
         real[k] = amp[k] * Math.cos(ph);
         imag[k] = amp[k] * Math.sin(ph);
       }
@@ -243,7 +338,14 @@ export class EngineAudio {
       n.core2.setPeriodicWave?.(wave);
     }
     const t = ctx.currentTime;
-    n.formants.forEach((f, i) => f.frequency.setTargetAtTime(voice.formants[i], t, 0.05));
+    n.formants.forEach((f, i) => {
+      f.frequency.setTargetAtTime(voice.formants[i], t, 0.05);
+      f.gain?.setTargetAtTime((voice.db ?? FORMANT_DB)[i], t, 0.05);
+    });
+    if (n.shaper) n.shaper.curve = voice.drive ? driveCurve(voice.drive, voice.level) : null;
+    const [popHz, popLevel] = voice.pop ?? POP;
+    n.popBP.frequency.setTargetAtTime(popHz, t, 0.05);
+    n.popGain.gain.setTargetAtTime(POP_GAIN * popLevel, t, 0.05);
   }
 
   _buildGraph() {
@@ -288,7 +390,15 @@ export class EngineAudio {
 
     n.engineGain = ctx.createGain();
     n.engineGain.gain.value = this._engineGainTarget();
-    n.engineGain.connect(n.formants[0]);
+    // Rasp: a soft clipper ahead of the resonances (no curve = straight through).
+    if (ctx.createWaveShaper) {
+      n.shaper = ctx.createWaveShaper();
+      n.shaper.oversample = '2x';
+      n.engineGain.connect(n.shaper);
+      n.shaper.connect(n.formants[0]);
+    } else {
+      n.engineGain.connect(n.formants[0]);
+    }
 
     // ── Engine voice ───────────────────────────────────────────────
     const d0 = this._driveNow();
@@ -523,6 +633,25 @@ export class EngineAudio {
     }
   }
 
+  /** Turbo blow-off: a hiss that falls in pitch. */
+  _blowOff(level) {
+    const n = this.nodes, t = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = n.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.Q.setValueAtTime(1.6, t);
+    bp.frequency.setValueAtTime(3800, t);
+    bp.frequency.exponentialRampToValueAtTime(1300, t + 0.32);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(DUMP_GAIN * level, t + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.36);
+    src.connect(bp); bp.connect(g); g.connect(n.masterGain);
+    src.start(t);
+    src.stop(t + 0.38);
+  }
+
   /** One-shot helper — osc → gain(g0, exp decay over len) → masterGain. */
   _oneShot(type, hz, g0, len) {
     const n = this.nodes, t = this.ctx.currentTime;
@@ -598,18 +727,25 @@ export class EngineAudio {
     set(n.sub.frequency, fire / 2);
     set(n.subGain.gain, SUB_GAIN * voice.sub * (1 - 0.3 * d.rpm01) * (0.5 + 0.5 * d.load));
     set(n.lfoGain.gain, jitterCents(d.rpm01, d.load));
-    set(n.lowpass.frequency, loadBrightnessHz(d.rpm01, d.load));
+    set(n.lowpass.frequency, loadBrightnessHz(d.rpm01, d.load, voice.open));
 
     // Combustion noise sits around twice the firing rate and thins off-throttle.
     set(n.exhaustBP.frequency, Math.min(900, Math.max(110, fire)));
-    set(n.noiseGain.gain, NOISE_MAX * (0.2 + 0.8 * d.rpm01) * (0.4 + 0.6 * d.load));
+    set(n.noiseGain.gain, NOISE_MAX * (voice.noise ?? 1) * (0.2 + 0.8 * d.rpm01) * (0.4 + 0.6 * d.load));
 
     // Turbo: boost builds with load × revs, spools up slower than it dumps.
     const want = voice.turbo * d.load * (0.25 + 0.75 * d.rpm01);
     const tau = want > this._boost ? 0.35 : 0.15;
     this._boost += (want - this._boost) * Math.min(1, (dt || 0) / tau);
-    set(n.turbo.frequency, 1400 + 4200 * this._boost);
-    set(n.turboGain.gain, TURBO_MAX * this._boost * this._boost);
+    const [w0, w1, wl] = voice.whistle ?? WHISTLE;
+    set(n.turbo.frequency, w0 + (w1 - w0) * this._boost);
+    set(n.turboGain.gain, TURBO_MAX * wl * this._boost * this._boost);
+    // Blow-off: the throttle shuts on a full turbo, once per lift.
+    if (d.load > 0.5) this._charged = this._boost > DUMP_FROM;
+    else if (d.load < 0.1 && this._charged) {
+      this._charged = false;
+      if (voice.dump && !this._paused) this._blowOff(voice.dump);
+    }
 
     // Wind / road roar and tyre scrub.
     set(n.windLP.frequency, (d.wet ? 520 : 300) + 1400 * Math.min(1, d.speedMps / 90));

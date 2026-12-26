@@ -405,6 +405,8 @@ const CAR_META = {
   F2: { label: 'Formula Two',   color: 0x2a6fdb, vMax: 335 },
   F3: { label: 'Formula Three', color: 0x00a86b, vMax: 300 },
   GT: { label: 'GT Race Car',   color: 0xff8800, vMax: 310 },
+  STRATOS: { label: 'Lancia Stratos', color: 0xc4c6c4, vMax: 220 },
+  EVO: { label: 'Lancer Evo IV', color: 0xa80d12, vMax: 210 },
 };
 
 /* ── Per-car livery panels ────────────────────────────────────── */
@@ -610,7 +612,7 @@ export function buildSteeringWheel(type) {
   const matRim = makeMat(0x141414, 0.55, 0.25);
   const matHub = makeMat(0x0a0a0a, 0.40, 0.50);
 
-  if (type === 'GT') {
+  if (CLOSED_CARS.has(type)) {
     // Road-car wheel: torus Ø0.36 / tube 0.02 + 3 spokes (9-, 3-, 6-o'clock).
     const rim = mesh(new THREE.TorusGeometry(0.18, 0.02, 12, 32), matRim);
     rim.name = 'sw_rim';
@@ -644,6 +646,7 @@ export async function buildCar(type) {
   switch (type) {
     case 'F2': return buildFormulaProcedural('F2');   // procedural-only (no GLB)
     case 'F3': return buildFormulaProcedural('F3');   // procedural-only (no GLB)
+    case 'STRATOS': case 'EVO': return buildRallyProcedural(type);
     case 'GT':
       return (flag?.GT === true)
         ? buildGTHybrid(meta)
@@ -654,6 +657,9 @@ export async function buildCar(type) {
         : buildF1Procedural(meta);
   }
 }
+
+/** Cars with a roof and a road-car steering wheel. */
+export const CLOSED_CARS = new Set(['GT', 'STRATOS', 'EVO']);
 
 export function getCarMeta(type) { return CAR_META[type] || CAR_META.F1; }
 
@@ -732,6 +738,58 @@ function formulaAnchors(sp) {
   };
 }
 
+/* ── Rally car specs ─────────────────────────────────────────────
+ * Real metres, 1:1. Heights are above the road, d = metres behind the front
+ * axle. body / glass = loft() sections [d, half width, bottom, top, box-ness].
+ * Overall sizes follow published figures (Stratos 3.71 x 1.75 x 1.11 m,
+ * wheelbase 2.18; Evo IV 4.33 x 1.77 x about 1.41 m, wheelbase 2.51); the
+ * shapes between them are drawn by eye. No sponsor logos. */
+const RALLY_SPECS = {
+  STRATOS: {
+    wR: 0.315, wW: 0.235, fx: 0.775, rx: 0.785, zf: -1.10, L: 2.18,
+    paint: 0xb4b6b4, accent: 0x0b5a2a, accent2: 0xa01016, mark: 0x8a8a8a,
+    nose: -0.76, tail: 2.95, roof: 1.12, cabin: 0.98,
+    body: [[-0.76, 0.60, 0.27, 0.40, 3], [-0.70, 0.74, 0.21, 0.46, 4], [-0.35, 0.84, 0.18, 0.60, 5], [0, 0.865, 0.18, 0.70, 5],
+      [0.45, 0.85, 0.17, 0.74, 5], [1.10, 0.84, 0.17, 0.80, 5], [1.75, 0.865, 0.18, 0.86, 5], [2.18, 0.875, 0.20, 0.88, 5],
+      [2.65, 0.86, 0.28, 0.86, 5], [2.90, 0.80, 0.36, 0.83, 4], [2.95, 0.70, 0.42, 0.78, 3]],
+    glass: [[0.28, 0.66, 0.60, 0.72, 3], [0.62, 0.66, 0.60, 0.92, 3.2], [0.98, 0.62, 0.60, 1.09, 3.4], [1.30, 0.60, 0.60, 1.10, 3.4],
+      [1.52, 0.56, 0.60, 1.05, 3.2], [1.72, 0.50, 0.60, 0.93, 3]],
+    roofPanel: [[0.90, 0.56, 1.00, 1.065, 3], [1.02, 0.575, 1.00, 1.115, 3.4], [1.34, 0.565, 1.00, 1.125, 3.4], [1.56, 0.52, 0.98, 1.075, 3]],
+    lamps: [[-0.45, 0.60], [-0.15, 0.62], [0.15, 0.62], [0.45, 0.60]], lampD: -0.62, lampR: 0.105,
+    wing: { d: 2.78, h: 0.98, span: 1.40, chord: 0.24, post: 0.84 },
+  },
+  EVO: {
+    wR: 0.325, wW: 0.225, fx: 0.785, rx: 0.785, zf: -1.27, L: 2.51,
+    paint: 0x8f0a10, accent: 0xb9bbba, accent2: 0x111214, mark: 0xb0b0b0,
+    nose: -0.88, tail: 3.42, roof: 1.42, cabin: 1.45,
+    body: [[-0.88, 0.76, 0.26, 0.60, 6], [-0.82, 0.83, 0.21, 0.67, 7], [-0.40, 0.865, 0.18, 0.76, 8], [0, 0.88, 0.18, 0.81, 8],
+      [0.40, 0.875, 0.17, 0.86, 8], [0.66, 0.875, 0.17, 0.91, 8], [1.60, 0.875, 0.17, 0.94, 8], [2.40, 0.88, 0.18, 0.97, 8],
+      [2.90, 0.875, 0.21, 0.99, 8], [3.34, 0.85, 0.27, 0.99, 7], [3.42, 0.79, 0.33, 0.95, 6]],
+    glass: [[0.55, 0.76, 0.80, 0.90, 6], [0.90, 0.735, 0.80, 1.15, 6], [1.24, 0.675, 0.80, 1.36, 6], [1.75, 0.665, 0.80, 1.40, 6],
+      [2.30, 0.655, 0.80, 1.36, 6], [2.60, 0.675, 0.80, 1.17, 6], [2.86, 0.70, 0.80, 0.99, 6]],
+    roofPanel: [[1.14, 0.63, 1.315, 1.335, 5], [1.28, 0.655, 1.325, 1.395, 6], [1.75, 0.65, 1.30, 1.425, 6], [2.28, 0.635, 1.22, 1.385, 6], [2.44, 0.60, 1.18, 1.295, 5]],
+    lamps: [[-0.36, 0.44], [0.36, 0.44]], lampD: -0.90, lampR: 0.12,
+    wing: { d: 3.26, h: 1.30, span: 1.46, chord: 0.27, post: 1.00 },
+  },
+};
+
+/** Feature anchors (car-local) from the same numbers; y = 0.385 m below the axle datum. */
+const RALLY_G = -0.385;
+function rallyAnchors(sp) {
+  const A = (h, d, x = 0) => ({ x, y: RALLY_G + h, z: sp.zf + d });
+  return {
+    cockpit:    A(sp.roof - 0.08, sp.cabin + 0.25),
+    eye:        A(sp.roof - (sp.roof > 1.3 ? 0.27 : 0.19), sp.cabin + 0.16, -0.34),     // driver's eye, inside the cabin
+    halo:       A(sp.roof, sp.cabin + 0.35),
+    frontWing:  A(0.24, sp.nose),
+    rearWing:   A(sp.wing.h, sp.wing.d),
+    sidepodTop: A(0.80, sp.L / 2),
+    floor:      A(0.17, sp.L / 2),
+    diffuser:   A(0.30, sp.tail - 0.10),
+    noseTip:    A(0.42, sp.nose),
+  };
+}
+
 /**
  * Per-feature anchor coordinates in car-LOCAL space (pre-baseY lift).
  * Each anchor is { x, y, z } in car-local coordinates, matching the authored
@@ -754,6 +812,8 @@ const PROCEDURAL_ANCHORS = {
     noseTip:    { x: 0, y: 0.08, z: -2.72 },   // ogiveNose apex
   },
   F2: formulaAnchors(FORMULA_SPECS.F2),
+  STRATOS: rallyAnchors(RALLY_SPECS.STRATOS),
+  EVO: rallyAnchors(RALLY_SPECS.EVO),
   F3: formulaAnchors(FORMULA_SPECS.F3),
   GT: {
     cockpit:    { x: 0, y: 0.60, z: 0.00 },    // roof interior / driver head
@@ -1645,6 +1705,164 @@ function buildGTProcedural({ color }) {
   buildLivery(grp, color, 'GT');
   const measure = measureFromWheels(wPos, wR);
   measure.anchors = proceduralAnchors('GT');
+  grp.userData.measure = measure;
+  grp.userData.baseY   = TRACK.SURFACE_Y - measure.groundContactY;
+  grp.position.y       = grp.userData.baseY;
+  return grp;
+}
+
+/* ════════════════════════════════════════════════════════════════
+   RALLY  —  Lancia Stratos HF and Mitsubishi Lancer Evo IV
+   One smooth body skin, a dark glass cabin with a roof panel on top,
+   black wheel wells, lamps, wing and mud flaps. Built in real metres.
+════════════════════════════════════════════════════════════════ */
+function buildRallyProcedural(type) {
+  const sp = RALLY_SPECS[type];
+  const grp = new THREE.Group();
+  grp.name = 'car';
+  const body = new THREE.Group();
+  body.position.set(0, RALLY_G, sp.zf);
+  grp.add(body);
+
+  const paintOpts = { roughness: 0.45, metalness: 0.05, clearcoat: 0.35, clearcoatRoughness: 0.28, envMapIntensity: 0.45 };
+  const matSkin   = new THREE.MeshPhysicalMaterial({ color: sp.paint, ...paintOpts });
+  const matPaint  = new THREE.MeshPhysicalMaterial({ color: sp.paint, ...paintOpts });
+  const matAccent = new THREE.MeshPhysicalMaterial({ color: sp.accent, ...paintOpts });
+  const matGlass  = new THREE.MeshPhysicalMaterial({ color: 0x0b1014, roughness: 0.08, metalness: 0.1, clearcoat: 1, clearcoatRoughness: 0.05, envMapIntensity: 0.7 });
+  const matBlack  = makeMat(0x08080a, 0.75, 0.05);
+  const matMetal  = makeMat(0x8a8d92, 0.30, 0.85);
+  const matLens   = makeMat(0xf2efdc, 0.12, 0.1, 0xfff2c0, 0.12);
+  const matTail   = makeMat(0x5a0508, 0.30, 0.1, 0xff1020, 0.5);
+
+  const add = (name, geo, mat, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0) => {
+    const m = mesh(geo, mat, x, y, z, rx, ry, rz);
+    if (name) m.name = name;
+    body.add(m);
+    return m;
+  };
+  const secs = (rows) => rows.map(([d, a, hb, ht, e]) => ({ d, a, hb, ht, e }));
+
+  /* ── Body skin; the stripes are painted per pixel (sharp edges) ─ */
+  const glsl = (hex) => { const k = new THREE.Color(hex); return `vec3(${[k.r, k.g, k.b].map(v => v.toFixed(4)).join(', ')})`; };
+  matSkin.onBeforeCompile = (shader) => {
+    shader.vertexShader = 'varying vec3 vSkin;\n' + shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n vSkin = position;');
+    const pattern = type === 'STRATOS' ? `
+        float band = 0.50 + 0.05 * p.z;
+        if (side && p.y > band && p.y < band + 0.085) c = A;                   // green waist band
+        else if (side && p.y >= band + 0.085 && p.y < band + 0.125) c = B;     // red line above it
+        if (!side && p.z < 0.42 && abs(p.x) < 0.24 + 0.42 * p.z + 0.18) c = A; // bonnet wedge`
+      : `
+        float band = 0.44 + 0.085 * p.z;                                       // climbs to the tail
+        if (side && p.y > band && p.y < band + 0.13) c = A;
+        if (side && p.y > band + 0.15 && p.y < band + 0.175) c = A;
+        if (!side && p.y > 0.6 && p.z < 0.66 && abs(abs(p.x) - 0.27) < 0.075) c = A;`;
+    shader.fragmentShader = 'varying vec3 vSkin;\n' + shader.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
+      {
+        vec3 p = vSkin, c = ${glsl(sp.paint)};
+        const vec3 A = ${glsl(sp.accent)}, B = ${glsl(sp.accent2)};
+        bool side = abs(p.x) > 0.74 && p.z > ${(sp.nose + 0.12).toFixed(2)} && p.z < ${(sp.tail - 0.10).toFixed(2)};
+        ${pattern}
+        if (p.y < 0.235) c = vec3(0.004);
+        diffuseColor.rgb = c;
+      }`);
+  };
+  matSkin.customProgramCacheKey = () => `rally-${type}`;
+  add('body_shell', loft(secs(sp.body), { ring: 64, step: 0.035 }), matSkin);
+  add('body_cabin', loft(secs(sp.glass), { ring: 40, step: 0.04 }), matGlass);
+  add('body_roof', loft(secs(sp.roofPanel), { ring: 36, step: 0.04 }), matPaint);
+  // Pillars: windscreen, middle and rear, along the glass edge.
+  const g0 = sp.glass[0], gM = sp.roofPanel[1], gR = sp.roofPanel[sp.roofPanel.length - 1], g1 = sp.glass[sp.glass.length - 1];
+  for (const s of [-1, 1]) {
+    body.add(rod(s * g0[1] * 0.97, g0[3] - 0.02, g0[0] + 0.02, s * gM[1] * 0.98, gM[3] - 0.045, gM[0], 0.024, matPaint));
+    body.add(rod(s * g1[1] * 0.97, g1[3] - 0.03, g1[0] - 0.02, s * gR[1] * 0.98, gR[3] - 0.035, gR[0], 0.034, matPaint));
+    const mid = sp.cabin + 0.42;
+    body.add(rod(s * g0[1] * 1.00, sp.body[5][3] - 0.02, mid + 0.06, s * gM[1] * 1.03, gM[3] - 0.05, mid, 0.022, matBlack));
+    // Door mirror
+    add('', rBox(0.10, 0.09, 0.10, 0.03), matPaint, s * (g0[1] + 0.20), g0[3] + 0.10, g0[0] + 0.36);
+    // Door shut lines and sill
+    for (const d of [g0[0] + 0.40, sp.cabin + 0.52]) add('', box(0.006, 0.42, 0.008), matBlack, s * 0.868, 0.56, d);
+  }
+
+  // Dashboard and roll cage, seen from the driver's eye. The skin and the
+  // glass are one-sided, so the view out is clear.
+  const dash = g0[3] + 0.015;
+  add('', rBox(2 * g0[1] * 0.92, 0.13, 0.34, 0.04), matBlack, 0, dash - 0.05, g0[0] + 0.42);
+  add('', loft([g0[0] + 0.30, sp.cabin, sp.cabin + 0.55].map((d, i) => (
+    { d, a: g0[1] * 0.84, hb: 0.50, ht: sp.body.reduce((h, b) => (b[0] <= d + 0.6 ? Math.max(h, b[3]) : h), 0) + (i ? 0.012 : 0.005), e: 9 })), { ring: 28, step: 0.1 }), matBlack);   // dark cabin over the painted skin
+  // Roll cage: its own group, hinged at the sill, so it can sway (body-shake.js).
+  const cage = new THREE.Group(), SILL = 0.45;
+  cage.name = 'roll_cage';
+  cage.position.y = SILL;
+  const matCage = makeMat(0x8d9399, 0.45, 0.35);
+  const bar = (x0, y0, z0, x1, y1, z1, r) => cage.add(rod(x0, y0 - SILL, z0, x1, y1 - SILL, z1, r, matCage));
+  const cx = gM[1] * 0.92, top = gM[3] - 0.07, fz = gM[0] + 0.02, hoop = sp.cabin + 0.50;
+  for (const s of [-1, 1]) {
+    bar(s * g0[1] * 0.90, dash - 0.05, g0[0] + 0.30, s * cx, top, fz, 0.020);     // screen pillar
+    bar(s * cx, top, fz, s * cx, top, hoop, 0.018);                               // over the door
+    bar(s * cx, top, hoop, s * g0[1] * 0.90, dash - 0.05, hoop, 0.020);           // main hoop
+  }
+  bar(-cx, top, fz, cx, top, fz, 0.016);
+  bar(-cx, top, hoop, cx, top, hoop, 0.020);
+  body.add(cage);
+
+  /* ── Wheel wells, flares, mud flaps ────────────────────────── */
+  for (const [d, hx] of [[0, sp.fx], [sp.L, sp.rx]]) {
+    for (const s of [-1, 1]) {
+      const well = add('', cyl(sp.wR * 1.20, sp.wR * 1.20, 0.10, 40), matBlack, s * (hx + 0.055), sp.wR + 0.02, d);
+      well.rotation.z = Math.PI / 2;
+      add('', new THREE.TorusGeometry(sp.wR * 1.22, 0.030, 10, 40, Math.PI), matPaint, s * (hx + 0.095), sp.wR + 0.02, d, 0, Math.PI / 2);
+      add('', box(0.24, 0.24, 0.012), matBlack, s * hx, 0.22, d + sp.wR * 1.24, 0.10);
+    }
+  }
+
+  /* ── Lamps, grille, bumpers, tail ──────────────────────────── */
+  for (const [x, y] of sp.lamps) {
+    add('', cyl(sp.lampR * 1.10, sp.lampR * 0.75, 0.10, 24), matBlack, x, y, sp.lampD, -Math.PI / 2);
+    add('', cyl(sp.lampR, sp.lampR, 0.012, 24), matLens, x, y, sp.lampD - 0.052, -Math.PI / 2);
+  }
+  const n = sp.nose, tail = sp.tail;
+  if (type === 'STRATOS') {
+    add('', box(0.90, 0.07, 0.03), matBlack, 0, 0.33, n - 0.005);
+    add('', rBox(1.36, 0.05, 0.12, 0.02), matBlack, 0, 0.235, n + 0.06);
+    // Slatted engine cover behind the cabin
+    for (let i = 0; i < 7; i++) add('', box(0.92 - 0.02 * i, 0.012, 0.10), matBlack, 0, 0.955 - 0.012 * i, 1.72 + i * 0.125, 0.34);
+    for (const s of [-1, 1]) for (const dx of [0.36, 0.56]) add('', cyl(0.058, 0.058, 0.08, 20), matTail, s * dx, 0.62, tail + 0.005 - 0.05 * dx, Math.PI / 2);
+    for (const x of [-0.10, 0.10]) add('', cyl(0.038, 0.038, 0.16, 14), matMetal, x, 0.38, tail, Math.PI / 2);
+  } else {
+    add('', box(0.86, 0.12, 0.03), matBlack, 0, 0.55, n + 0.01);          // grille
+    add('', box(0.98, 0.17, 0.05), matBlack, 0, 0.33, n - 0.005);         // intercooler mouth
+    add('', rBox(1.62, 0.045, 0.16, 0.02), matBlack, 0, 0.235, n + 0.06);
+    for (const s of [-1, 1]) {
+      add('', rBox(0.34, 0.13, 0.05, 0.04), matLens, s * 0.60, 0.575, n + 0.045, 0, s * -0.22);
+      add('', rBox(0.34, 0.15, 0.04, 0.03), matTail, s * 0.60, 0.80, tail + 0.005, 0, s * -0.12);
+      add('', box(0.22, 0.012, 0.20), matBlack, s * 0.42, 0.842, 0.18, 0.13);   // bonnet vents
+    }
+    add('', rBox(0.34, 0.06, 0.30, 0.025), matPaint, 0, 1.425, 1.45);     // roof vent
+    add('', box(0.28, 0.035, 0.01), matBlack, 0, 1.43, 1.30);
+    add('', cyl(0.055, 0.055, 0.16, 16), matMetal, 0.48, 0.30, tail, Math.PI / 2);
+  }
+
+  /* ── Rear wing ─────────────────────────────────────────────── */
+  const w = sp.wing;
+  add('', wingGeo(w.span, w.chord, 0.040), matAccent, 0, w.h, w.d, -0.12);
+  for (const s of [-1, 1]) {
+    const lo = w.post - 0.03, hi = w.h + 0.03;
+    add('', profilePlate([[w.d - 0.16, lo], [w.d + 0.08, lo], [w.d + 0.14, hi], [w.d - 0.10, hi]], 0.03), matPaint, s * (w.span / 2 - 0.02));
+  }
+
+  /* ── Wheels ────────────────────────────────────────────────── */
+  const wy = RALLY_G + sp.wR;
+  const wPos = {
+    wFL: [-sp.fx, wy, sp.zf], wFR: [sp.fx, wy, sp.zf],
+    wRL: [-sp.rx, wy, sp.zf + sp.L], wRR: [sp.rx, wy, sp.zf + sp.L],
+  };
+  Object.entries(wPos).forEach(([name, [x, y, z]]) => {
+    const wh = formulaWheel(sp.wR, sp.wW, sp.mark, name);
+    wh.name = name; wh.position.set(x, y, z); grp.add(wh);
+  });
+
+  const measure = measureFromWheels(wPos, sp.wR, sp.wW);
+  measure.anchors = proceduralAnchors(type);
   grp.userData.measure = measure;
   grp.userData.baseY   = TRACK.SURFACE_Y - measure.groundContactY;
   grp.position.y       = grp.userData.baseY;
