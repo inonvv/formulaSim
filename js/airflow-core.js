@@ -130,6 +130,9 @@ export function cpToColor(cp) {
   };
 }
 
+/* Sharpest bend one tracer step may make: cos 60 deg. */
+const MAX_STEP_TURN_COS = 0.5;
+
 /**
  * Trace a single streamline by RK4 integration.
  * Returns an array of sample points, each with position and velocity.
@@ -196,6 +199,11 @@ export function traceStreamlinePath(seedXi, seedEta, steps = 200, stepSize = 0.1
     if (spd < 1e-6) return { dxi: 0, deta: 0, vxi, veta, spd: 0 };
     return { dxi: vxi / spd, deta: veta / spd, vxi, veta, spd };
   }
+
+  // Physical size of one (xi, eta) unit, so bends are judged in metres.
+  const aspW = opts.halfW > 0 ? opts.halfW : 1;
+  const aspL = opts.halfL > 0 ? opts.halfL : 1;
+  let prevX = 0, prevE = 0, prevLen = 0;
 
   for (let i = 0; i < steps; i++) {
     const k1 = normalizedDir(xi, eta);
@@ -291,6 +299,18 @@ export function traceStreamlinePath(seedXi, seedEta, steps = 200, stepSize = 0.1
       nextXi = px;
       nextEta = pe;
     }
+
+    // A streamline that stops advancing, turns back upstream or folds
+    // sharper than one step can resolve has reached a stagnation point, a
+    // vent or a recirculation bubble (inside a tyre doublet the model flow
+    // runs backwards). Stepping on from there draws zigzags and piles
+    // vertices on one spot, so the path ends here; the caller fades the tail.
+    const sx = (nextXi - xi) * aspW, se = (nextEta - eta) * aspL;
+    const sLen = Math.hypot(sx, se);
+    if (sLen < stepSize * Math.min(aspW, aspL) * 0.25) break;
+    if (se < 0) break;
+    if (prevLen > 0 && sx * prevX + se * prevE < MAX_STEP_TURN_COS * sLen * prevLen) break;
+    prevX = sx; prevE = se; prevLen = sLen;
 
     xi  = nextXi;
     eta = nextEta;

@@ -63,4 +63,6 @@ These come from real mistakes on this project. Each one cost a round trip with t
 - `scripts/verify-lap-sweep.mjs` — road visible at every station of the lap.
 - `scripts/verify-spa.mjs` — drives a timed lap and compares with the solved ideal (slow).
 - `scripts/verify-vehicle-model.mjs` — vehicle model, telemetry and aero controls.
+- `scripts/probe-airflow-kinks.mjs` — sharpest bend of every airflow ribbon, per car (expect 0 over 30 degrees on F1; the wavy lines seen from above are the wing-tip vortex lines, not ribbons).
+- `scripts/shoot-airflow.mjs` — airflow screenshots from five cameras, straight and corner. Headless with `--use-angle=d3d11` runs at 60 fps here.
 - The older `scripts/verify-*.mjs` have not been re-run since the vehicle model, Spa and the new sound landed; treat their assertions as possibly stale.

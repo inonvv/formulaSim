@@ -114,6 +114,11 @@ function _makeWetMaskTexture() {
 const STEPS     = 200;
 const STEP_SIZE = 0.14;
 const VORTEX_PTS = 100;
+/* Wing-tip vortex line: a round corkscrew trailing from the tip. Three
+ * turns over 3 m bend gently enough to read as a spiral from any side. */
+export const VORTEX_TURNS = 3;
+const VORTEX_LENGTH = 3.0;
+const VORTEX_SINK   = 0.55;   // core drop over the length [m]
 
 /* Early-terminated ribbon tails (stagnation lines / vent-captured lanes)
  * dissolve over their last verts instead of hard-stopping mid-air —
@@ -121,6 +126,7 @@ const VORTEX_PTS = 100;
  * early-terminated when its RAW traced length is < 95% of STEPS. */
 const RIBBON_TAIL_FADE_VERTS = 6;
 const RIBBON_FULL_FRAC       = 0.95;
+const RIBBON_SMOOTH_PASSES     = 3;
 
 /* ── Venturi underfloor channel ──────────────────────────────────── *
  * Dedicated 'underfloor' ribbon group: floor flow does NOT divert
@@ -259,6 +265,26 @@ export function fogEnvelope(eta) {
 export function haloViewScale(align) {
   const t = Math.max(0, Math.min(1, (Math.abs(align) - 0.5) / 0.5));
   return 1 - 0.75 * t * t * (3 - 2 * t);
+}
+
+/**
+ * In-place 1-2-1 low-pass along a polyline of xyz triples; the two ends stay
+ * put. The per-vertex nudges in update() (body collision, vortex cores) act
+ * on single vertices and the tracer turns up to 60 degrees a step; unfiltered
+ * that draws saw teeth where real smoke bends in an arc.
+ */
+export function smoothPolyline(p, n, passes = RIBBON_SMOOTH_PASSES) {
+  for (let k = 0; k < passes; k++) {
+    let px = p[0], py = p[1], pz = p[2];
+    for (let i = 1; i < n - 1; i++) {
+      const j = i * 3;
+      const cx = p[j], cy = p[j + 1], cz = p[j + 2];
+      p[j]     = 0.25 * px + 0.5 * cx + 0.25 * p[j + 3];
+      p[j + 1] = 0.25 * py + 0.5 * cy + 0.25 * p[j + 4];
+      p[j + 2] = 0.25 * pz + 0.5 * cz + 0.25 * p[j + 5];
+      px = cx; py = cy; pz = cz;
+    }
+  }
 }
 
 /**
@@ -716,12 +742,17 @@ export class AirflowEffect {
     // the bucket changes (≤ 6 shapes, deterministic within a bucket).
     this._tracedBucket    = this._sfBucket();
     this._activeModifiers = this._traceModifiersFor(this._tracedBucket);
-    this._paths = this._seeds.map(s => this._traceSeedPath(s, this._activeModifiers));
-    // Raw traced length flags early termination (before retrace resampling
+    const traced = this._seeds.map(s => this._traceSeedPath(s, this._activeModifiers));
+    // Raw traced length flags early termination (before resampling
     // stretches short paths onto their fixed buffers). Underfloor streaks
     // are short by construction and carry their own end fades.
-    this._pathEarly = this._paths.map((p, i) =>
+    this._pathEarly = traced.map((p, i) =>
       this._seeds[i].group !== 'underfloor' && p.length < STEPS * RIBBON_FULL_FRAC);
+    // Every ribbon gets the full vertex count. A ribbon that stops at the
+    // nose at this speed can run the whole length at another one, and a
+    // long path squeezed onto a short buffer turned into a coarse polygon.
+    this._paths = traced.map((p, i) =>
+      this._seeds[i].group === 'underfloor' || p.length < 2 ? p : _resamplePath(p, STEPS));
     this._traceCount      = (this._traceCount || 0) + 1;
     this._vortexDefs      = this._resolveVortexDefs(profile, this._measure);
     this._buildRibbonLines();
@@ -1312,8 +1343,18 @@ export class AirflowEffect {
       const positions = new Float32Array(VORTEX_PTS * 3);
       const geo = new THREE.BufferGeometry();
       geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      // Additive line: brightness is opacity. Fade both ends so the
+      // corkscrew grows out of the wing tip and dissolves downstream.
+      const fade = new Float32Array(VORTEX_PTS * 3);
+      for (let i = 0; i < VORTEX_PTS; i++) {
+        const t = i / (VORTEX_PTS - 1);
+        const f = Math.min(1, t / 0.1) * Math.min(1, (1 - t) / 0.4);
+        fade[i * 3] = fade[i * 3 + 1] = fade[i * 3 + 2] = f * f * (3 - 2 * f);
+      }
+      geo.setAttribute('color', new THREE.BufferAttribute(fade, 3));
       const mat = new THREE.LineBasicMaterial({
         color: 0xddeeff,
+        vertexColors: true,
         transparent: true,
         opacity: 0,
         depthWrite: false,
@@ -1552,21 +1593,6 @@ export class AirflowEffect {
           wz += (g.z / mag) * lift;
         }
 
-        // Turn coupling — bend the ribbon along the ACTUAL road curve
-        // (pathBendTable), so streamlines and track stay coherent
-        // mid-corner instead of shearing by a rigid-rotation heuristic.
-        if (this._pathBend) {
-          wx += bendLookup(this._pathBend, wz);
-        }
-
-        // ARCADE crosswind — uniform shear growing downstream (Phase C).
-        // Same application point as the road bend. airV floored at 8 m/s
-        // (transit time undefined at rest). setCrosswind(−vx): strafe
-        // right ⇒ streamlines drift −x (sign chain in effects.test.js).
-        if (this._crosswind) {
-          wx += (this._crosswind * wz) / Math.max(this._speed / 3.6, 8);
-        }
-
         positions[i * 3]     = wx;
         positions[i * 3 + 1] = wy;
         positions[i * 3 + 2] = wz;
@@ -1619,6 +1645,27 @@ export class AirflowEffect {
         }
       }
 
+      // Underfloor streaks are straight by construction and keep their
+      // exact channel heights.
+      if (!isUnderfloor) smoothPolyline(positions, path.length);
+
+      // Applied after the smoothing so every vertex sits exactly on the
+      // road curve.
+      // Turn coupling — bend the ribbon along the ACTUAL road curve
+      // (pathBendTable), so streamlines and track stay coherent
+      // mid-corner instead of shearing by a rigid-rotation heuristic.
+      // ARCADE crosswind — uniform shear growing downstream (Phase C).
+      // Same application point as the road bend. airV floored at 8 m/s
+      // (transit time undefined at rest). setCrosswind(−vx): strafe
+      // right ⇒ streamlines drift −x (sign chain in effects.test.js).
+      if (this._pathBend || this._crosswind) {
+        const shear = (this._crosswind || 0) / Math.max(this._speed / 3.6, 8);
+        for (let i = 0; i < path.length; i++) {
+          const wz = positions[i * 3 + 2];
+          positions[i * 3] += (this._pathBend ? bendLookup(this._pathBend, wz) : 0) + shear * wz;
+        }
+      }
+
       // All geometries share the same Float32Array but each BufferAttribute
       // carries its own needsUpdate flag — flip all of them.
       R.linePos.needsUpdate = true;
@@ -1658,6 +1705,7 @@ export class AirflowEffect {
     const sheddingFreq  = this._strouhal * (this._speed / 3.6) / (this._halfW * 2);
     const sheddingPhase = this._time * sheddingFreq * Math.PI * 2;
 
+    const groundY = this._groundY || 0;
     for (const { mat, positions: vPos, def } of this._vortexLines) {
       mat.opacity = vortexVisible ? speedFactor * 0.80 : 0;
 
@@ -1669,13 +1717,15 @@ export class AirflowEffect {
       for (let i = 0; i < VORTEX_PTS; i++) {
         const decay = i / VORTEX_PTS;
         // Spiral angle grows with downstream travel
-        const angle = (i / VORTEX_PTS) * Math.PI * 8 * def.sign + sheddingPhase * def.sign;
+        const angle = decay * Math.PI * 2 * VORTEX_TURNS * def.sign + sheddingPhase * def.sign;
         const r     = vortexRadius * (1 - decay * 0.6);
 
-        // Vortex centre drifts downstream and decays slightly laterally
+        // Same radius sideways and up: a round corkscrew, not a flat wave.
+        // The core sinks downstream but stays a radius clear of the road.
+        const coreY  = Math.max(def.wy - decay * VORTEX_SINK, groundY + r + 0.03);
         const worldX = def.wx + Math.cos(angle) * r;
-        const worldY = def.wy - decay * 0.55 + Math.sin(angle * 0.5) * r * 0.25;
-        const worldZ = def.wz + (i / VORTEX_PTS) * 2.2;
+        const worldY = coreY + Math.sin(angle) * r;
+        const worldZ = def.wz + decay * VORTEX_LENGTH;
 
         vPos[i * 3]     = worldX;
         vPos[i * 3 + 1] = worldY;

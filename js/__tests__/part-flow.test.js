@@ -1112,7 +1112,8 @@ describe('Ingestion calibration — trace-time sink cap + tail fade', () => {
       s.band === 'pod' && Math.abs(s.seedXi - (-0.45)) < 1e-6 && s.y < 0);
     expect(earlyIdx).toBeGreaterThanOrEqual(0);
     const earlyPath = airflow._paths[earlyIdx];
-    expect(earlyPath.length).toBeLessThan(0.95 * 200);   // genuinely truncated
+    // Paths are resampled to the full vertex count; the flag carries the truncation.
+    expect(airflow._pathEarly[earlyIdx]).toBe(true);     // genuinely truncated
     // Full-length control: freestream reference lane (never terminates).
     const fullIdx = airflow._seeds.findIndex(s =>
       s.band === 'free' && Math.abs(s.seedXi - 0.45) < 1e-6);
