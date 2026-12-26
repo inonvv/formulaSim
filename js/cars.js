@@ -1789,8 +1789,21 @@ function buildRallyProcedural(type) {
   add('', rBox(2 * g0[1] * 0.92, 0.13, 0.34, 0.04), matBlack, 0, dash - 0.05, g0[0] + 0.42);
   add('', loft([g0[0] + 0.30, sp.cabin, sp.cabin + 0.55].map((d, i) => (
     { d, a: g0[1] * 0.84, hb: 0.50, ht: sp.body.reduce((h, b) => (b[0] <= d + 0.6 ? Math.max(h, b[3]) : h), 0) + (i ? 0.012 : 0.005), e: 9 })), { ring: 28, step: 0.1 }), matBlack);   // dark cabin over the painted skin
-  for (const s of [-1, 1]) body.add(rod(s * g0[1] * 0.90, dash - 0.05, g0[0] + 0.30, s * gM[1] * 0.92, gM[3] - 0.07, gM[0] + 0.02, 0.020, matBlack));
-  body.add(rod(-gM[1] * 0.92, gM[3] - 0.07, gM[0] + 0.02, gM[1] * 0.92, gM[3] - 0.07, gM[0] + 0.02, 0.014, matBlack));
+  // Roll cage: its own group, hinged at the sill, so it can sway (body-shake.js).
+  const cage = new THREE.Group(), SILL = 0.45;
+  cage.name = 'roll_cage';
+  cage.position.y = SILL;
+  const matCage = makeMat(0x8d9399, 0.45, 0.35);
+  const bar = (x0, y0, z0, x1, y1, z1, r) => cage.add(rod(x0, y0 - SILL, z0, x1, y1 - SILL, z1, r, matCage));
+  const cx = gM[1] * 0.92, top = gM[3] - 0.07, fz = gM[0] + 0.02, hoop = sp.cabin + 0.50;
+  for (const s of [-1, 1]) {
+    bar(s * g0[1] * 0.90, dash - 0.05, g0[0] + 0.30, s * cx, top, fz, 0.020);     // screen pillar
+    bar(s * cx, top, fz, s * cx, top, hoop, 0.018);                               // over the door
+    bar(s * cx, top, hoop, s * g0[1] * 0.90, dash - 0.05, hoop, 0.020);           // main hoop
+  }
+  bar(-cx, top, fz, cx, top, fz, 0.016);
+  bar(-cx, top, hoop, cx, top, hoop, 0.020);
+  body.add(cage);
 
   /* ── Wheel wells, flares, mud flaps ────────────────────────── */
   for (const [d, hx] of [[0, sp.fx], [sp.L, sp.rx]]) {

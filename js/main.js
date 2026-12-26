@@ -57,6 +57,8 @@ import {
 import { createCoinField, createScoring } from './coins.js';
 import { buildCoinVisuals } from './coin-visuals.js';
 import { EngineAudio, loadAudioSettings, saveAudioSettings } from './engine-audio.js';
+import { RoadSounds, roadLoadG } from './road-sounds.js';
+import { createShake, resetShake, stepShake } from './body-shake.js';
 import { partForHit, eduEntryFor, splitCopy } from './edu-content.js';
 import {
   BACKGROUND_COLOR, AMBIENT_COLOR, AMBIENT_INTENSITY,
@@ -256,6 +258,7 @@ const state = {
   // Rally road: how loose, how muddy, and the real mix or gravel everywhere.
   rally:      { gravel: 0.4, mud: 0, mix: 'real' },
   surfaceMap: null,       // buildSurfaceMap() for the active circuit/car/conditions (null = all asphalt)
+  shake:      createShake(),             // gear shift: body rock, roll cage sway, head movement
   slideVis:   0,          // smoothed slide angle on loose ground (rad)
   lapPlan:    null,       // solveLap() result for the active car/setup/grip
   lap:        { time: 0, last: 0, count: 0 },   // running lap clock
@@ -657,6 +660,8 @@ async function spawnCar(type) {
 
   // Engine voice follows the car: F1 screaming in-gear ladder vs GT growl.
   engineAudio.setCarType(type);
+  resetShake(state.shake);
+  state.rollCage = state.carGroup.getObjectByName('roll_cage') ?? null;
 }
 
 /* ══════════════════════════════════════════════════════════════════
@@ -689,6 +694,7 @@ window.__fsim.dust = dust;
    is safe before that. Restored mute/volume apply before the graph exists
    and are picked up at build time. */
 const engineAudio = new EngineAudio();
+const roadSounds  = new RoadSounds(engineAudio);   // tyres, suspension, stones, mud, hot air
 engineAudio.setMuted(state.audio.muted);
 engineAudio.setVolume(state.audio.volume);
 engineAudio.setCarType(state.carType);
@@ -711,6 +717,7 @@ window.__fsim.renderer = renderer;
 // Engine-sound hook (scripts/verify-engine-sound.mjs): Playwright can't hear —
 // it reads ctx.state / masterGain / fundamental via engineAudio.debugState().
 window.__fsim.engineAudio = engineAudio;
+window.__fsim.roadSounds = roadSounds;
 // F2/F3 hook (scripts/verify-f2-f3.mjs): ribbon lane extremes vs per-car halfW.
 window.__fsim.airflow = airflow;
 
@@ -1026,6 +1033,9 @@ const CAM_CONFIGS = {
       const cockpitLocal = eye ? new THREE.Vector3(eye.x, eye.y, eye.z) : a
         ? new THREE.Vector3(a.x, a.y + 0.14, a.z - 0.10)   // eye above headrest, nudged forward
         : new THREE.Vector3(0, 0.69, 0.20);
+      // The driver's head lags behind the car on every shift and bump.
+      cockpitLocal.z += state.shake.out.headZ;
+      cockpitLocal.y += state.shake.out.headY;
       const worldPos = cockpitLocal.applyMatrix4(state.carGroup.matrixWorld);
       camera.position.copy(worldPos);
       // Car forward is -Z = camera default view axis: copy the quaternion,
@@ -1308,6 +1318,7 @@ function animateCar(dt) {
     bump = amp * (Math.sin(s * 1.9) + 0.7 * Math.sin(s * 3.7 + 1) + 0.4 * Math.sin(s * 7.3 + 2));
     bumpPitch = amp * 0.35 * (Math.sin(s * 1.9 + 1.2) + 0.6 * Math.sin(s * 4.3));
   }
+  state.bumpM = bump;                    // the suspension sound follows the same bump
   const heave = (vs.heaveM || 0) + bump;
   const idle  = speed < 5 ? Math.sin(t * 28) * 0.003 : 0;
   state.carGroup.position.y = baseY + idle - heave;
@@ -1325,7 +1336,10 @@ function animateCar(dt) {
 
   // ─ Pitch from the model: squat under power, dive under braking, plus the
   //   aero rake change (front and rear springs compress by different amounts).
-  state.carGroup.rotation.x = (vs.pitchRad || 0) + bumpPitch;
+  //   A gear shift rocks it on top (body-shake.js); the roll cage sways by itself.
+  const shake = state.shake.out;
+  state.carGroup.rotation.x = (vs.pitchRad || 0) + bumpPitch + shake.pitch;
+  if (state.rollCage) state.rollCage.rotation.z = -shake.cage;
 
   // ─ Turn pose — driven by the path curvature under the car.
   //   Steer the front wheels (YXZ so the spin axle tilts with the steer),
@@ -1356,7 +1370,7 @@ function animateCar(dt) {
   // Body roll from the model's lateral g × the car's roll gradient (a stiff
   // F1 barely leans; the GT visibly does). Left turn ⇒ right side down (−z).
   state.rollVis = smoothAngle(state.rollVis, -(vs.rollRad || 0), dt);
-  state.carGroup.rotation.z = state.rollVis;
+  state.carGroup.rotation.z = state.rollVis + shake.roll;
   // Nose-in yaw ≤4° — clamp the ratio: the REAL_CORNER's fixed R 85 geometry
   // can push ω to ~3× MAX_YAW_RATE at top speed.
   const yawRatio = Math.max(-1, Math.min(1, omega / TURN_CFG.MAX_YAW_RATE));
@@ -1689,6 +1703,8 @@ function animate() {
   {
     const vs = state.vehicle;
     const pt = stepPowertrain(state.powertrain, state.carType, state.speed, state.paused ? 0 : vs.throttle);
+    if (state.mode === 'arcade') resetShake(state.shake);
+    else stepShake(state.shake, { type: state.carType, dt: state.paused ? 0 : dt, v: vs.v, throttle: vs.throttle, ay: vs.ay, bumpM: state.bumpM, shifted: pt.shifted });
     const u = vs.usage;
     engineAudio.setDrive({
       throttle: vs.throttle, rpm: pt.rpm, rpm01: pt.rpm01, gear: pt.gear, shifted: pt.shifted,
@@ -1701,6 +1717,16 @@ function animate() {
   engineAudio.setRain(state.activeEnvs.has('rain'));
   engineAudio.setPaused(state.paused);
   engineAudio.update(dt);
+  {
+    const vs = state.vehicle, pt = state.powertrain, u = vs.usage, surf = surfaceNow();
+    roadSounds.update(dt, state.paused ? null : {
+      speedMps: vs.v, usage: u ? Math.max(u.FL, u.FR, u.RL, u.RR) : 0,
+      kind: surf?.kind ?? 'asphalt', dust: surf?.dust, mud: surf?.mud, roughMm: surf?.roughMm,
+      loadG: state.mode !== 'arcade' ? roadLoadG(trackPath.circuit, trackPath.lapS, vs.v) : 1,
+      strike: vs.strike, bottoming: !!vs.aero?.bottoming, wet: state.activeEnvs.has('rain'),
+      tyre: getVehicleParams(state.carType).tyre, load: vs.throttle, rpm01: pt.rpm01, bumpM: state.bumpM,
+    });
+  }
 
   // HUD
   updateHUD(state.speed);

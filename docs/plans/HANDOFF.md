@@ -18,8 +18,17 @@ Reply style: `/asd-ste100` is on (short, plain bullets) until the user says "sto
 - Controls: LOOSE GRAVEL, MUD, REAL MIX / ALL GRAVEL. Dust, stones and mud: `js/dust-effect.js`.
 
 ## Next, in this order
-1. Sound: STRATOS and EVO voices are guesses nobody has heard. Render 2 or 3 WAV variants each
+1. Sound: F2, F3, GT, STRATOS and EVO now have their own firing-pattern voices (variant A is in the code, F1 unchanged).
+   WAITING for the user to pick A or B per car by ear: scripts/_shots/engine-sounds/listen.html
+   (settings of both in settings-A-B.json there, git-ignored). Then a gravel noise. Old note: Render 2 or 3 WAV variants each
    (OfflineAudioContext, blank page); the user picks by ear. Then a gravel noise.
+   Surrounding sounds are built: `js/road-sounds.js` (gravel, mud, suspension, squeal, floor scrape, hot air). Set A is in
+   the code. WAITING for the user: scripts/_shots/engine-sounds/surround.html (B values in surround-B-settings.txt there).
+   Aero study: CFD colour fades with speed (a real Cp does not) and its integral does not match the telemetry downforce;
+   branch aero-model-p0 has the fix. Dirty air uses the F1 pattern on every car. Tyre loads ignore dips and crests.
+   Gear shift movement is built: `js/body-shake.js` (nose drop, knock, roll cage sway, driver's head). Cage only on rally cars.
+   NEXT LEVEL ideas (offered to the user, not decided): live solved air (lattice Boltzmann on the GPU, 2D cut through the
+   car first), real ruts that stay in the mud, a second car that suffers in the dirty air, replay film, ghost lap.
 2. The jump (not in the 25 m height grid), puddles, wheel tracks, ROUGHNESS control.
 3. Winter, quick picks (DRY, WET, MUD BATH, WINTER).
 4. Old visual faults: airflow fog from trackside, CFD colours, dirty air, F1 cockpit glare,
